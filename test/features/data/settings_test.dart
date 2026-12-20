@@ -6,7 +6,6 @@ void main() {
     test('Constructor applies default values correctly', () {
       final settings = AppSettings();
 
-      expect(settings.id, 0);
       expect(settings.fontSize, 14.0);
       expect(settings.fontFamily, 'JetBrains Mono');
       expect(settings.colorForeground, '#FFFFFF');
@@ -17,7 +16,6 @@ void main() {
 
     test('Constructor applies custom values correctly', () {
       final settings = AppSettings(
-        id: 1,
         fontSize: 16.0,
         fontFamily: 'Roboto',
         colorForeground: '#111111',
@@ -26,13 +24,23 @@ void main() {
         colorSelection: '#00FF00',
       );
 
-      expect(settings.id, 1);
       expect(settings.fontSize, 16.0);
       expect(settings.fontFamily, 'Roboto');
       expect(settings.colorForeground, '#111111');
       expect(settings.colorBackground, '#EEEEEE');
       expect(settings.colorCursor, '#FF0000');
       expect(settings.colorSelection, '#00FF00');
+    });
+
+    test('fromJson keeps defaults for missing and invalid values', () {
+      final settings = AppSettings.fromJson({
+        'fontSize': 'large',
+        'fontFamily': 'Cantarell',
+      });
+
+      expect(settings.fontSize, 14.0);
+      expect(settings.fontFamily, 'Cantarell');
+      expect(settings.colorForeground, '#FFFFFF');
     });
   });
 }

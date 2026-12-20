@@ -1,74 +1,63 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:mechanix_terminal/core/utils/app_logger.dart';
-import 'package:mechanix_terminal/core/utils/constants.dart';
 import 'package:mechanix_terminal/features/data/settings.dart';
-import 'package:mechanix_terminal/objectbox.g.dart';
+import 'package:path_provider_linux/path_provider_linux.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class SettingsRepository {
-  final Store store;
-  late final Box<AppSettings> settingsBox;
+  static const _settingsKey = 'settings';
 
-  SettingsRepository._(this.store) {
-    settingsBox = store.box<AppSettings>();
+  final SharedPreferencesWithCache _preferences;
+
+  SettingsRepository._(this._preferences);
+
+  static Future<SettingsRepository> create({
+    @visibleForTesting PathProviderLinux? pathProvider,
+  }) async {
+    try {
+      return SettingsRepository._(await _openPreferences());
+    } on FormatException catch (e) {
+      // shared_preferences overwrites its file in place, so a power loss while saving can
+      // leave invalid JSON. It then fails on every read and save until the file is moved.
+      AppLogger.e('Settings file is damaged, using defaults: $e');
+      await _moveDamagedFile(pathProvider ?? PathProviderLinux());
+      return SettingsRepository._(await _openPreferences());
+    }
   }
 
-  static Future<SettingsRepository> create() async {
-    try {
-      final home = Platform.environment['HOME'];
+  static Future<SharedPreferencesWithCache> _openPreferences() =>
+      SharedPreferencesWithCache.create(
+        cacheOptions: const SharedPreferencesWithCacheOptions(
+          allowList: {_settingsKey},
+        ),
+      );
 
-      if (home == null || home.isEmpty) {
-        throw Exception('HOME environment variable is not set');
-      }
-
-      final storeDir = Directory('$home/${Constants.dbPath}');
-
-      if (!await storeDir.exists()) {
-        await storeDir.create(recursive: true);
-      }
-
-      final store = openStore(directory: storeDir.path);
-
-      return SettingsRepository._(store);
-    } catch (e, stackTrace) {
-      AppLogger.e('Unable to initialize settings storage: $e');
-      AppLogger.e(stackTrace.toString());
-      rethrow;
-    }
+  static Future<void> _moveDamagedFile(PathProviderLinux pathProvider) async {
+    final directory = await pathProvider.getApplicationSupportPath();
+    final file = File('$directory/shared_preferences.json');
+    await file.rename('${file.path}.damaged');
   }
 
   AppSettings getSettings() {
-    try { 
-      final settings = settingsBox.getAll().firstOrNull;
-
-      if (settings != null) {
-        return settings;
-      }
-
-      final defaultSettings = AppSettings(fontSize: 14.0);
-
-      final id = settingsBox.put(defaultSettings);
-      defaultSettings.id = id;
-
-      return defaultSettings;
-    } catch (e, stackTrace) {
-      AppLogger.e('Unable to load settings: $e');
-      AppLogger.e(stackTrace.toString());
-      rethrow;
+    try {
+      final text = _preferences.getString(_settingsKey);
+      if (text == null) return AppSettings();
+      return AppSettings.fromJson(jsonDecode(text) as Map<String, dynamic>);
+    } catch (e) {
+      AppLogger.e('Unable to load settings, using defaults: $e');
+      return AppSettings();
     }
   }
 
-  void saveSettings(AppSettings settings) {
+  Future<void> saveSettings(AppSettings settings) async {
     try {
-    settingsBox.put(settings);  
+      await _preferences.setString(_settingsKey, jsonEncode(settings.toJson()));
     } catch (e, stackTrace) {
       AppLogger.e('Unable to save settings: $e');
       AppLogger.e(stackTrace.toString());
-      rethrow;
     }
-  }
-
-  void close() {
-    store.close();
   }
 }

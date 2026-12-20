@@ -10,7 +10,6 @@ void main() {
       WidgetTester tester,
     ) async {
       final settings = AppSettings(
-        id: 1,
         fontSize: 16.0,
         fontFamily: 'monospace',
         colorForeground: '#CDD6F4',
