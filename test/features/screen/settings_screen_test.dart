@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mechanix_terminal/features/screen/settings_screen.dart';
 import 'package:mechanix_terminal/features/data/settings.dart';
 import 'package:mechanix_terminal/l10n/app_localizations.dart';
+import 'package:widgets/widgets.dart';
 
 void main() {
   group('TerminalSettingsPage Unit Tests', () {
@@ -25,7 +26,7 @@ void main() {
         MaterialApp(
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
-          theme: ThemeData(useMaterial3: false),
+          theme: MechanixTheme.dark,
           home: TerminalSettingsPage(
             settings: settings,
             onSettingsChanged: (s) {

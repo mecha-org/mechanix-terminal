@@ -4,6 +4,7 @@ import 'package:mechanix_terminal/features/data/settings.dart';
 import 'package:mechanix_terminal/features/widgets/color_tile.dart';
 import 'package:mechanix_terminal/features/widgets/settings_tile.dart';
 import 'package:mechanix_terminal/l10n/app_localizations.dart';
+import 'package:widgets/widgets.dart';
 
 class TerminalSettingsPage extends StatefulWidget {
   final AppSettings settings;
@@ -27,12 +28,6 @@ class _TerminalSettingsPageState extends State<TerminalSettingsPage> {
   late int _colorCursor;
   late int _colorSelection;
   late String _themeName;
-
-  static const _surface = Color(0xFF25262B);
-  static const _border = Color(0xFF2C2D32);
-  static const _textPrimary = Color(0xFFCDD6F4);
-  static const _textMuted = Color(0xFF6C7086);
-  static const _accent = Color(0xFFFFAB40);
 
   @override
   void initState() {
@@ -89,64 +84,48 @@ class _TerminalSettingsPageState extends State<TerminalSettingsPage> {
   }
 
   void _showThemePicker() {
-    showModalBottomSheet(
+    final colorScheme = context.colorScheme;
+
+    MechanixBottomSheet.showModal(
       context: context,
-      backgroundColor: _surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
       builder: (_) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const SizedBox(height: 12),
-          Container(
-            width: 40,
-            height: 4,
-            decoration: BoxDecoration(
-              color: _textMuted,
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
-          const SizedBox(height: 16),
           ...terminalThemes.map(
-            (t) => ListTile(
-              leading: Container(
-                width: 32,
-                height: 32,
-                decoration: BoxDecoration(
-                  color: Color(0xFF000000 | t.bg),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: _border),
-                ),
-                child: Center(
-                  child: Text(
-                    'A',
-                    style: TextStyle(
-                      color: Color(0xFF000000 | t.fg),
-                      fontFamily: 'monospace',
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
+            (t) => MechanixListTile(
+              key: ValueKey<String>(t.name),
+              contentPadding: _tilePadding,
+              leadingWidgets: [
+                Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    color: Color(0xFF000000 | t.bg),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: colorScheme.outlineVariant),
+                  ),
+                  child: Center(
+                    child: Text(
+                      'A',
+                      style: TextStyle(
+                        color: Color(0xFF000000 | t.fg),
+                        fontFamily: 'monospace',
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              title: Text(
-                t.name,
-                style: const TextStyle(
-                  color: _textPrimary,
-                  fontFamily: 'monospace',
-                  fontSize: 14,
-                ),
-              ),
-              trailing: _themeName == t.name
-                  ? const Icon(Icons.check, color: _accent, size: 18)
-                  : null,
+              ],
+              labelText: t.name,
+              trailingWidgets: [
+                if (_themeName == t.name)
+                  Icon(Icons.check, color: colorScheme.primary, size: 18),
+              ],
               onTap: () {
                 _applyTheme(t);
                 Navigator.pop(context);
               },
-              splashColor: Colors.transparent,
-              hoverColor: Colors.white.withValues(alpha: 0.05),
             ),
           ),
           const SizedBox(height: 24),
@@ -156,13 +135,11 @@ class _TerminalSettingsPageState extends State<TerminalSettingsPage> {
   }
 
   void _showFontPicker() {
-    showModalBottomSheet(
+    final colorScheme = context.colorScheme;
+    final textTheme = context.textTheme;
+
+    MechanixBottomSheet.showModal(
       context: context,
-      backgroundColor: _surface,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
       builder: (_) {
         double tempFontSize = _fontSize;
         String tempFontFamily = _fontFamily;
@@ -172,16 +149,6 @@ class _TerminalSettingsPageState extends State<TerminalSettingsPage> {
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const SizedBox(height: 12),
-                Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: _textMuted,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-                const SizedBox(height: 8),
                 Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 20,
@@ -189,23 +156,19 @@ class _TerminalSettingsPageState extends State<TerminalSettingsPage> {
                   ),
                   child: Text(
                     'Font Size: ${_fontSize.round()}px',
-                    style: const TextStyle(
-                      color: _textMuted,
-                      fontFamily: 'monospace',
-                      fontSize: 13,
+                    style: textTheme.bodyMedium?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Slider(
+                  child: MechanixSlider(
                     value: tempFontSize,
                     min: 8,
                     max: 32,
                     divisions: 24,
-                    activeColor: _accent,
-                    inactiveColor: _border,
-                    label: '${_fontSize.round()}px',
+                    labelFormatter: (v) => '${v.round()}px',
                     onChanged: (v) {
                       modalSetState(() {
                         tempFontSize = v;
@@ -216,20 +179,21 @@ class _TerminalSettingsPageState extends State<TerminalSettingsPage> {
                     },
                   ),
                 ),
-                const Divider(color: _border, height: 1),
+                const MechanixDivider(space: 0),
                 ...fontFamilies.map(
-                  (f) => ListTile(
-                    title: Text(
+                  (f) => MechanixListTile(
+                    key: ValueKey<String>(f),
+                    contentPadding: _tilePadding,
+                    label: Text(
                       f,
-                      style: TextStyle(
-                        color: _textPrimary,
-                        fontFamily: f == 'monospace' ? 'monospace' : null,
-                        fontSize: 14,
-                      ),
+                      style: f == 'monospace'
+                          ? const TextStyle(fontFamily: 'monospace')
+                          : null,
                     ),
-                    trailing: tempFontFamily == f
-                        ? const Icon(Icons.check, color: _accent, size: 18)
-                        : null,
+                    trailingWidgets: [
+                      if (tempFontFamily == f)
+                        Icon(Icons.check, color: colorScheme.primary, size: 18),
+                    ],
                     onTap: () {
                       modalSetState(() {
                         tempFontFamily = f;
@@ -239,8 +203,6 @@ class _TerminalSettingsPageState extends State<TerminalSettingsPage> {
                       });
                       Navigator.pop(context);
                     },
-                    splashColor: Colors.transparent,
-                    hoverColor: Colors.white.withValues(alpha: 0.05),
                   ),
                 ),
                 const SizedBox(height: 24),
@@ -254,128 +216,70 @@ class _TerminalSettingsPageState extends State<TerminalSettingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    const bgColor = Color(0xFF141414); // Dark background
-    const textColor = Colors.white70;
-    const accentColor = Colors.deepOrange;
-
-    final buttonStyle = ButtonStyle(
-      minimumSize: const WidgetStatePropertyAll(Size(48, 48)),
-      tapTargetSize: MaterialTapTargetSize.padded,
-      splashFactory: NoSplash.splashFactory,
-      overlayColor: WidgetStateProperty.resolveWith<Color?>((
-        Set<WidgetState> states,
-      ) {
-        if (states.contains(WidgetState.pressed)) {
-          return Colors.white.withValues(alpha: 0.2);
-        }
-        if (states.contains(WidgetState.hovered) ||
-            states.contains(WidgetState.focused)) {
-          return Colors.white.withValues(alpha: 0.05);
-        }
-        return null;
-      }),
-    );
+    final l10n = AppLocalizations.of(context)!;
 
     return Scaffold(
-      backgroundColor: bgColor,
-      appBar: AppBar(
-        backgroundColor: bgColor,
-        elevation: 0,
-        toolbarHeight: 52,
+      appBar: MechanixAppBar(
         automaticallyImplyLeading: false,
-        leadingWidth: 56,
-        leading: IconButton(
-          style: buttonStyle,
-          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-          icon: const Icon(Icons.arrow_back_ios, size: 16, color: textColor),
+        leading: MechanixIconButton.standard(
+          type: IconButtonType.rounded,
+          size: IconButtonSize.small,
+          icon: Icons.arrow_back_ios_new,
           onPressed: () => Navigator.pop(context),
         ),
-        titleSpacing: 0,
-        title: Text(
-          AppLocalizations.of(context)!.settings,
-          style: const TextStyle(
-            color: textColor,
-            fontSize: 16,
-            fontFamily: 'monospace',
-          ),
-        ),
+        title: Text(l10n.settings),
         actionsPadding: const EdgeInsets.symmetric(horizontal: 8.0),
         actions: [
-          TextButton(
-            style: buttonStyle,
-            onPressed: _applySettings,
-            child: Text(
-              AppLocalizations.of(context)!.apply,
-              style: const TextStyle(
-                color: accentColor,
-                fontSize: 16,
-                fontFamily: 'monospace',
-              ),
-            ),
-          ),
+          MechanixButton.text(label: l10n.apply, onPressed: _applySettings),
         ],
       ),
       body: ListView(
         children: [
-          _buildSectionHeader(
-            AppLocalizations.of(context)!.customize,
-            textColor,
-          ),
-          _buildDivider(),
+          _SectionHeader(l10n.customize),
+          const MechanixDivider(space: 0),
           SettingsTile(
-            label: AppLocalizations.of(context)!.theme,
+            label: l10n.theme,
             value: _themeName,
             onTap: _showThemePicker,
           ),
-          _buildDivider(),
+          const MechanixDivider(space: 0),
           SettingsTile(
-            label: AppLocalizations.of(context)!.font,
+            label: l10n.font,
             value: "$_fontFamily ${_fontSize.toInt()}px",
             onTap: _showFontPicker,
           ),
-          _buildSectionHeader(AppLocalizations.of(context)!.color, textColor),
-
-          _buildDivider(),
-          ColorTile(
-            label: AppLocalizations.of(context)!.foreground,
-            color: _colorFg,
-          ),
-          _buildDivider(),
-          ColorTile(
-            label: AppLocalizations.of(context)!.background,
-            color: _colorBg,
-          ),
-          _buildDivider(),
-          ColorTile(
-            label: AppLocalizations.of(context)!.cursor,
-            color: _colorCursor,
-          ),
-          _buildDivider(),
-          ColorTile(
-            label: AppLocalizations.of(context)!.selection,
-            color: _colorSelection,
-          ),
+          _SectionHeader(l10n.color),
+          const MechanixDivider(space: 0),
+          ColorTile(label: l10n.foreground, color: _colorFg),
+          const MechanixDivider(space: 0),
+          ColorTile(label: l10n.background, color: _colorBg),
+          const MechanixDivider(space: 0),
+          ColorTile(label: l10n.cursor, color: _colorCursor),
+          const MechanixDivider(space: 0),
+          ColorTile(label: l10n.selection, color: _colorSelection),
         ],
       ),
     );
   }
+}
 
-  Widget _buildSectionHeader(String title, Color color) {
+const _tilePadding = EdgeInsets.symmetric(horizontal: 20, vertical: 8);
+
+class _SectionHeader extends StatelessWidget {
+  final String title;
+
+  const _SectionHeader(this.title);
+
+  @override
+  Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(left: 20.0, top: 16.0, bottom: 12.0),
       child: Text(
         title,
-        style: TextStyle(
-          color: color.withValues(alpha: 0.5),
-          fontSize: 14,
-          fontWeight: FontWeight.w500,
-          fontFamily: 'monospace',
+        style: context.textTheme.labelLarge?.copyWith(
+          color: context.colorScheme.onSurfaceVariant,
         ),
       ),
     );
-  }
-
-  Widget _buildDivider() {
-    return const Divider(height: 1, thickness: 1, color: Color(0xFF2C2C2C));
   }
 }

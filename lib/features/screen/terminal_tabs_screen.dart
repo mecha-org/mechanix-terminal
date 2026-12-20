@@ -4,6 +4,7 @@ import 'package:mechanix_terminal/features/data/settings.dart';
 import 'package:mechanix_terminal/features/screen/settings_screen.dart';
 import 'package:mechanix_terminal/features/widgets/terminal_view.dart';
 import 'package:mechanix_terminal/src/rust/api/simple.dart';
+import 'package:widgets/widgets.dart';
 
 class TerminalTabs extends StatefulWidget {
   final AppSettings settings;
@@ -62,8 +63,8 @@ class _TerminalTabsState extends State<TerminalTabs>
       final indexToRemove = _terminalIds.indexOf(id);
       if (indexToRemove == -1) return;
 
-      final activeId = _tabController != null &&
-              _tabController!.index < _terminalIds.length
+      final activeId =
+          _tabController != null && _tabController!.index < _terminalIds.length
           ? _terminalIds[_tabController!.index]
           : null;
 
@@ -100,32 +101,33 @@ class _TerminalTabsState extends State<TerminalTabs>
       return const Scaffold(body: SizedBox.shrink());
     }
 
-    final buttonStyle = ButtonStyle(
-      splashFactory: NoSplash.splashFactory,
-      overlayColor: WidgetStateProperty.resolveWith<Color?>((
-        Set<WidgetState> states,
-      ) {
-        if (states.contains(WidgetState.pressed)) {
-          return Colors.white.withValues(alpha: 0.2);
-        }
-        if (states.contains(WidgetState.hovered) ||
-            states.contains(WidgetState.focused)) {
-          return Colors.white.withValues(alpha: 0.05);
-        }
-        return null;
-      }),
-    );
+    final background =
+        _parseHexColor(widget.settings.colorBackground) ?? Colors.black;
+    final foreground =
+        _parseHexColor(widget.settings.colorForeground) ?? Colors.white;
+    final iconTheme = IconThemeData(color: foreground);
 
     return Scaffold(
+      backgroundColor: background,
       appBar: AppBar(
         toolbarHeight: 52,
         titleSpacing: 0,
+        backgroundColor: background,
+        foregroundColor: foreground,
+        iconTheme: iconTheme,
+        actionsIconTheme: iconTheme,
         actionsPadding: const EdgeInsets.symmetric(horizontal: 8.0),
         title: TabBar(
           controller: _tabController,
           isScrollable: true,
           tabAlignment: TabAlignment.start,
           labelPadding: const EdgeInsets.symmetric(horizontal: 8.0),
+          labelColor: foreground,
+          unselectedLabelColor: foreground.withValues(alpha: 0.6),
+          indicatorColor: foreground,
+          dividerColor: Colors.transparent,
+          overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+          splashFactory: NoSplash.splashFactory,
           tabs: _terminalIds
               .asMap()
               .entries
@@ -137,16 +139,12 @@ class _TerminalTabsState extends State<TerminalTabs>
                     children: [
                       const SizedBox(width: 8),
                       Text("Tab ${e.key + 1}"),
-                      IconButton(
-                        iconSize: 16,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(
-                          minWidth: 48,
-                          minHeight: 48,
-                        ),
-                        icon: const Icon(Icons.close),
-                        onPressed: () => _removeTab(e.value),
+                      _TabBarButton(
+                        icon: Icons.close,
+                        size: IconButtonSize.xSmall,
+                        color: foreground,
                         tooltip: 'Close Tab',
+                        onPressed: () => _removeTab(e.value),
                       ),
                     ],
                   ),
@@ -155,17 +153,16 @@ class _TerminalTabsState extends State<TerminalTabs>
               .toList(),
         ),
         actions: [
-          IconButton(
-            style: buttonStyle,
-            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            icon: const Icon(Icons.add),
-            onPressed: _addTab,
+          _TabBarButton(
+            icon: Icons.add,
+            color: foreground,
             tooltip: 'Add Tab',
+            onPressed: _addTab,
           ),
-          IconButton(
-            style: buttonStyle,
-            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            icon: const Icon(Icons.settings),
+          _TabBarButton(
+            icon: Icons.settings,
+            color: foreground,
+            tooltip: 'Settings',
             onPressed: () {
               Navigator.push(
                 context,
@@ -178,7 +175,6 @@ class _TerminalTabsState extends State<TerminalTabs>
                 ),
               );
             },
-            tooltip: 'Settings',
           ),
         ],
       ),
@@ -200,4 +196,44 @@ class _TerminalTabsState extends State<TerminalTabs>
       ),
     );
   }
+}
+
+class _TabBarButton extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final String tooltip;
+  final VoidCallback onPressed;
+  final IconButtonSize size;
+
+  const _TabBarButton({
+    required this.icon,
+    required this.color,
+    required this.tooltip,
+    required this.onPressed,
+    this.size = IconButtonSize.small,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: MechanixIconButton.standard(
+        type: IconButtonType.rounded,
+        size: size,
+        showFocusIndicator: false,
+        icon: icon,
+        foregroundColor: color,
+        hoverForegroundColor: color,
+        pressedForegroundColor: color,
+        hoverColor: Colors.transparent,
+        pressedColor: Colors.transparent,
+        onPressed: onPressed,
+      ),
+    );
+  }
+}
+
+Color? _parseHexColor(String? hex) {
+  final rgb = int.tryParse(hex?.replaceFirst('#', '') ?? '', radix: 16);
+  return rgb == null ? null : Color(0xFF000000 | rgb);
 }
