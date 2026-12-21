@@ -50,6 +50,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<TerminalRow> dco_decode_list_terminal_row(dynamic raw);
 
   @protected
+  MouseAction dco_decode_mouse_action(dynamic raw);
+
+  @protected
+  MouseButton dco_decode_mouse_button(dynamic raw);
+
+  @protected
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
@@ -106,6 +112,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<TerminalRow> sse_decode_list_terminal_row(SseDeserializer deserializer);
+
+  @protected
+  MouseAction sse_decode_mouse_action(SseDeserializer deserializer);
+
+  @protected
+  MouseButton sse_decode_mouse_button(SseDeserializer deserializer);
 
   @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
@@ -183,6 +195,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     List<TerminalRow> self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_mouse_action(MouseAction self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_mouse_button(MouseButton self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);

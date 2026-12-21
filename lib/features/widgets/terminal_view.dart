@@ -9,6 +9,8 @@ import 'package:mechanix_terminal/features/data/settings.dart';
 import 'package:mechanix_terminal/features/data/terminal_screen.dart';
 import 'package:mechanix_terminal/features/widgets/terminal_painter.dart';
 import 'package:mechanix_terminal/src/rust/api/simple.dart';
+import 'package:mechanix_terminal/src/rust/terminal.dart'
+    show MouseAction, MouseButton;
 
 class TerminalView extends StatefulWidget {
   final int terminalId;
@@ -43,6 +45,11 @@ class _TerminalViewState extends State<TerminalView>
   ({int col, int row})? _selectionStart;
   ({int col, int row})? _selectionEnd;
   bool _isSelecting = false;
+
+  // ── MOUSE REPORTING STATE ──────────────────────────────────────────────────
+  int? _mousePointer;
+  MouseButton _mouseButton = MouseButton.none;
+  ({int col, int row})? _lastMouseCell;
 
   bool get _isActive => widget.tabController.index == widget.index;
 
@@ -165,6 +172,71 @@ class _TerminalViewState extends State<TerminalView>
     }
   }
 
+  // ── MOUSE REPORTING HELPERS ────────────────────────────────────────────────
+  bool _sendMouse(
+    MouseAction action,
+    MouseButton button,
+    ({int col, int row}) cell,
+  ) {
+    final keys = HardwareKeyboard.instance;
+    return sendMouse(
+      id: widget.terminalId,
+      action: action,
+      button: button,
+      col: cell.col,
+      row: cell.row,
+      shift: keys.isShiftPressed,
+      alt: keys.isAltPressed,
+      ctrl: keys.isControlPressed,
+    );
+  }
+
+  static MouseButton? _buttonOf(PointerDownEvent event) {
+    if (event.kind == PointerDeviceKind.touch) return MouseButton.left;
+    return switch (event.buttons) {
+      kPrimaryMouseButton => MouseButton.left,
+      kMiddleMouseButton => MouseButton.middle,
+      kSecondaryMouseButton => MouseButton.right,
+      _ => null,
+    };
+  }
+
+  bool _startMouseReport(PointerDownEvent event, ({int col, int row}) cell) {
+    final button = _buttonOf(event);
+    if (button == null ||
+        _mousePointer != null ||
+        HardwareKeyboard.instance.isShiftPressed ||
+        !_sendMouse(MouseAction.press, button, cell)) {
+      return false;
+    }
+    _mousePointer = event.pointer;
+    _mouseButton = button;
+    _lastMouseCell = cell;
+    if (!_focusNode.hasFocus) {
+      _focusNode.requestFocus();
+    }
+    if (_selectionStart != null) {
+      setState(() {
+        _selectionStart = null;
+        _selectionEnd = null;
+      });
+    }
+    return true;
+  }
+
+  /// Sends a move once the pointer reaches a new cell.
+  void _moveMouseReport(MouseButton button, ({int col, int row}) cell) {
+    if (cell == _lastMouseCell) return;
+    _lastMouseCell = cell;
+    _sendMouse(MouseAction.move, button, cell);
+  }
+
+  /// Sends the release for the press that [_startMouseReport] sent.
+  void _endMouseReport(({int col, int row}) cell) {
+    _sendMouse(MouseAction.release, _mouseButton, cell);
+    _mousePointer = null;
+    _lastMouseCell = cell;
+  }
 
   // ── SELECTION HELPERS ──────────────────────────────────────────────────────
 
@@ -325,6 +397,14 @@ class _TerminalViewState extends State<TerminalView>
           colorPalette: activeTheme.palette,
         );
 
+        ({int col, int row}) cellAt(Offset position) => _pixelToCell(
+          position,
+          charWidth,
+          charHeight,
+          padLeft: horizontalPadding,
+          padTop: verticalPadding,
+        );
+
         return Listener(
           behavior: HitTestBehavior.opaque,
           // ── Mouse-wheel scrolling ──────────────────────────────────────────────
@@ -335,13 +415,29 @@ class _TerminalViewState extends State<TerminalView>
               // Alacritty: positive delta scrolls UP (into history), negative delta scrolls DOWN
               final int lines = (-pointerSignal.scrollDelta.dy / charHeight)
                   .round();
-              if (lines != 0) {
+              if (lines == 0) return;
+
+              // Programs with mouse input get one wheel event per line.
+              final cell = cellAt(pointerSignal.localPosition);
+              final wheel = lines > 0
+                  ? MouseButton.wheelUp
+                  : MouseButton.wheelDown;
+              if (_sendMouse(MouseAction.press, wheel, cell)) {
+                for (int i = 1; i < lines.abs(); i++) {
+                  _sendMouse(MouseAction.press, wheel, cell);
+                }
+              } else {
                 scrollTerminal(id: widget.terminalId, lines: lines);
               }
             }
           },
+          // ── Mouse moving with no button held (all-motion mode only) ───────────
+          onPointerHover: (event) {
+            _moveMouseReport(MouseButton.none, cellAt(event.localPosition));
+          },
           // ── Left-button down: start selection ─────────────────────────────────
           onPointerDown: (event) {
+            if (_startMouseReport(event, cellAt(event.localPosition))) return;
             final isPrimary =
                 event.buttons == kPrimaryMouseButton ||
                 event.kind == PointerDeviceKind.touch;
@@ -365,6 +461,10 @@ class _TerminalViewState extends State<TerminalView>
           },
           // ── Left-button drag: extend selection ────────────────────────────────
           onPointerMove: (event) {
+            if (event.pointer == _mousePointer) {
+              _moveMouseReport(_mouseButton, cellAt(event.localPosition));
+              return;
+            }
             final isPrimary =
                 event.buttons == kPrimaryMouseButton ||
                 event.kind == PointerDeviceKind.touch;
@@ -381,8 +481,19 @@ class _TerminalViewState extends State<TerminalView>
               });
             }
           },
+          // ── Cancelled press: release it so the program does not see a stuck button
+          onPointerCancel: (event) {
+            final cell = _lastMouseCell;
+            if (event.pointer == _mousePointer && cell != null) {
+              _endMouseReport(cell);
+            }
+          },
           // ── Left-button up: finish & copy ─────────────────────────────────────
           onPointerUp: (event) {
+            if (event.pointer == _mousePointer) {
+              _endMouseReport(cellAt(event.localPosition));
+              return;
+            }
             if (_isSelecting) {
               final isSingleTap =
                   _selectionStart != null &&

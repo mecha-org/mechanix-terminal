@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -78,7 +79,31 @@ class MockRustLibApi implements RustLibApi {
   void crateApiSimpleResizeTerminal({required int id, required int rows, required int cols}) {}
 
   @override
-  void crateApiSimpleScrollTerminal({required int id, required int lines}) {}
+  void crateApiSimpleScrollTerminal({required int id, required int lines}) {
+    scrolledLines.add(lines);
+  }
+
+  /// Whether the program asked for mouse input; events are recorded only then, as in Rust.
+  bool mouseOn = false;
+  final List<int> scrolledLines = [];
+  final List<({MouseAction action, MouseButton button, int col, int row, bool shift})> mouseEvents = [];
+
+  @override
+  bool crateApiSimpleSendMouse({
+    required int id,
+    required MouseAction action,
+    required MouseButton button,
+    required int col,
+    required int row,
+    required bool shift,
+    required bool alt,
+    required bool ctrl,
+  }) {
+    if (mouseOn) {
+      mouseEvents.add((action: action, button: button, col: col, row: row, shift: shift));
+    }
+    return mouseOn;
+  }
 
   bool isAppCursorValue = false;
   bool isAltScreenValue = false;
@@ -88,6 +113,9 @@ class MockRustLibApi implements RustLibApi {
   void clearRecords() {
     sentInputs.clear();
     sentKeys.clear();
+    scrolledLines.clear();
+    mouseEvents.clear();
+    mouseOn = false;
   }
 
   @override
@@ -788,6 +816,167 @@ void main() {
       await tester.pump();
       expect(mockApi.sentInputs.length, 2);
       expect(mockApi.sentInputs.last.input, '\r');
+    });
+  });
+
+  group('Mouse reporting', () {
+    late Offset origin;
+    late Size cell;
+
+    // Pumps a terminal and records where its grid starts and how big a cell is.
+    Future<void> pumpTerminal(WidgetTester tester, {bool mouseOn = true}) async {
+      mockApi.clearRecords();
+      mockApi.mouseOn = mouseOn;
+      mockApi.currentUpdate = _fullUpdate(rows: 10, cols: 20, line: (i) => 'Line $i'.padRight(20));
+      final tabController = TabController(length: 1, vsync: const TestVSync());
+      addTearDown(tabController.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: TerminalView(
+              terminalId: 1,
+              index: 0,
+              tabController: tabController,
+              settings: AppSettings(fontSize: 14.0, fontFamily: 'monospace'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final row = find.byWidgetPredicate((w) => w is CustomPaint && w.painter is TerminalRowPainter).first;
+      final style = (tester.widget<CustomPaint>(row).painter! as TerminalRowPainter).style;
+      origin = tester.getTopLeft(row);
+      cell = Size(style.cellWidth, style.cellHeight);
+    }
+
+    Offset at(int col, int row) =>
+        origin + Offset((col + 0.5) * cell.width, (row + 0.5) * cell.height);
+
+    TerminalSelectionPainter selection(WidgetTester tester) => tester
+        .widgetList<CustomPaint>(find.byType(CustomPaint))
+        .map((w) => w.painter)
+        .whereType<TerminalSelectionPainter>()
+        .single;
+
+    String events() => mockApi.mouseEvents
+        .map((e) => '${e.action.name} ${e.button.name} ${e.col},${e.row}')
+        .join(' | ');
+
+    testWidgets('click goes to the program instead of selecting', (tester) async {
+      await pumpTerminal(tester);
+
+      await tester.tapAt(at(3, 2), kind: PointerDeviceKind.mouse);
+      await tester.pump();
+
+      expect(events(), 'press left 3,2 | release left 3,2');
+      expect(selection(tester).selectionStart, isNull);
+    });
+
+    testWidgets('drag sends a move only when the pointer reaches a new cell', (tester) async {
+      await pumpTerminal(tester);
+
+      final mouse = await tester.startGesture(at(1, 1), kind: PointerDeviceKind.mouse);
+      await mouse.moveTo(at(1, 1) + Offset(cell.width * 0.3, 0));
+      await mouse.moveTo(at(2, 1));
+      await mouse.moveTo(at(4, 3));
+      await mouse.up();
+      await tester.pump();
+
+      expect(events(), 'press left 1,1 | move left 2,1 | move left 4,3 | release left 4,3');
+      expect(selection(tester).selectionStart, isNull);
+    });
+
+    testWidgets('right and middle buttons report their own button', (tester) async {
+      await pumpTerminal(tester);
+
+      await tester.tapAt(at(0, 0), kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
+      await tester.tapAt(at(1, 0), kind: PointerDeviceKind.mouse, buttons: kMiddleMouseButton);
+
+      expect(events(), 'press right 0,0 | release right 0,0 | press middle 1,0 | release middle 1,0');
+    });
+
+    testWidgets('drag selects text when the program has no mouse input', (tester) async {
+      await pumpTerminal(tester, mouseOn: false);
+
+      final mouse = await tester.startGesture(at(1, 1), kind: PointerDeviceKind.mouse);
+      await mouse.moveTo(at(4, 1));
+      await mouse.up();
+      await tester.pump();
+
+      expect(mockApi.mouseEvents, isEmpty);
+      expect(selection(tester).selectionStart, (col: 1, row: 1));
+      expect(selection(tester).selectionEnd, (col: 4, row: 1));
+    });
+
+    testWidgets('Shift+drag selects text even when the program has mouse input', (tester) async {
+      await pumpTerminal(tester);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      final mouse = await tester.startGesture(at(1, 1), kind: PointerDeviceKind.mouse);
+      await mouse.moveTo(at(4, 1));
+      await mouse.up();
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+
+      expect(mockApi.mouseEvents.where((e) => e.action != MouseAction.move), isEmpty);
+      expect(selection(tester).selectionEnd, (col: 4, row: 1));
+    });
+
+    testWidgets('wheel sends one wheel event per line to the program', (tester) async {
+      await pumpTerminal(tester);
+
+      final wheel = TestPointer(21, PointerDeviceKind.mouse)..hover(at(5, 5));
+      await tester.sendEventToBinding(wheel.scroll(Offset(0, -cell.height * 3)));
+      await tester.sendEventToBinding(wheel.scroll(Offset(0, cell.height)));
+
+      expect(mockApi.scrolledLines, isEmpty);
+      expect(
+        events(),
+        'press wheelUp 5,5 | press wheelUp 5,5 | press wheelUp 5,5 | press wheelDown 5,5',
+      );
+    });
+
+    testWidgets('wheel scrolls the history when the program has no mouse input', (tester) async {
+      await pumpTerminal(tester, mouseOn: false);
+
+      final wheel = TestPointer(21, PointerDeviceKind.mouse)..hover(at(5, 5));
+      await tester.sendEventToBinding(wheel.scroll(Offset(0, -cell.height * 3)));
+
+      expect(mockApi.scrolledLines, [3]);
+      expect(mockApi.mouseEvents, isEmpty);
+    });
+
+    testWidgets('finger tap is a left click', (tester) async {
+      await pumpTerminal(tester);
+
+      await tester.tapAt(at(6, 4));
+      await tester.pump();
+
+      expect(events(), 'press left 6,4 | release left 6,4');
+    });
+
+    testWidgets('moving with no button sends a move per new cell', (tester) async {
+      await pumpTerminal(tester);
+
+      final mouse = TestPointer(22, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(mouse.hover(at(2, 2)));
+      await tester.sendEventToBinding(mouse.hover(at(2, 2) + Offset(cell.width * 0.3, 0)));
+      await tester.sendEventToBinding(mouse.hover(at(3, 2)));
+
+      expect(events(), 'move none 2,2 | move none 3,2');
+    });
+
+    testWidgets('cancelled press is released so no button stays stuck', (tester) async {
+      await pumpTerminal(tester);
+
+      final finger = await tester.startGesture(at(2, 3));
+      await finger.moveTo(at(5, 3));
+      await finger.cancel();
+      await tester.pump();
+
+      expect(events(), 'press left 2,3 | move left 5,3 | release left 5,3');
     });
   });
 }
