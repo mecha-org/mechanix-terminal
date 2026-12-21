@@ -76,7 +76,6 @@ class _TerminalSettingsPageState extends State<TerminalSettingsPage> {
   /// Saves modified terminal preferences and notifies parent listeners.
   void _applySettings() {
     final updated = AppSettings(
-      id: widget.settings.id,
       fontSize: _fontSize,
       fontFamily: _fontFamily,
       colorForeground: '#${_colorFg.toRadixString(16).padLeft(6, '0')}',
