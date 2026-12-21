@@ -2,6 +2,58 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
+/// Actions the app handles itself instead of sending the keys to the shell.
+enum AppShortcut {
+  newTab,
+  closeTab,
+  nextTab,
+  previousTab,
+  zoomIn,
+  zoomOut,
+  zoomReset,
+}
+
+/// The app shortcut for [event], or null when the keys belong to the shell.
+/// Follows GNOME Terminal: Ctrl+Shift+T/W, Ctrl+PageUp/PageDown, Ctrl+Tab,
+/// Ctrl+=/+/-/0.
+AppShortcut? appShortcutFor(KeyEvent event) {
+  final keys = HardwareKeyboard.instance;
+  if (event is KeyUpEvent ||
+      !keys.isControlPressed ||
+      keys.isAltPressed ||
+      keys.isMetaPressed) {
+    return null;
+  }
+  final shift = keys.isShiftPressed;
+  final key = event.logicalKey;
+
+  if (key == LogicalKeyboardKey.tab) {
+    return shift ? AppShortcut.previousTab : AppShortcut.nextTab;
+  }
+  // Ctrl++ is Ctrl+Shift+= on most layouts.
+  if (key == LogicalKeyboardKey.equal ||
+      key == LogicalKeyboardKey.add ||
+      key == LogicalKeyboardKey.numpadAdd) {
+    return AppShortcut.zoomIn;
+  }
+  if (shift) {
+    return switch (key) {
+      LogicalKeyboardKey.keyT => AppShortcut.newTab,
+      LogicalKeyboardKey.keyW => AppShortcut.closeTab,
+      _ => null,
+    };
+  }
+  return switch (key) {
+    LogicalKeyboardKey.pageDown => AppShortcut.nextTab,
+    LogicalKeyboardKey.pageUp => AppShortcut.previousTab,
+    LogicalKeyboardKey.minus ||
+    LogicalKeyboardKey.numpadSubtract => AppShortcut.zoomOut,
+    LogicalKeyboardKey.digit0 ||
+    LogicalKeyboardKey.numpad0 => AppShortcut.zoomReset,
+    _ => null,
+  };
+}
+
 class Constants {
   static const String dbPath = '.config/mechanix_apps/terminal/objectbox';
 }

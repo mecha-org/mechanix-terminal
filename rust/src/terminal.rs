@@ -24,6 +24,18 @@ pub struct TerminalRow {
     pub flags: Vec<u16>,
 }
 
+/// What a paste sends to the shell. With bracketed paste the program is told
+/// the text was pasted; otherwise each line ending becomes one Enter press.
+fn paste_text(input: &str, bracketed: bool) -> String {
+    if bracketed {
+        // An escape inside the text could end the paste early, so drop it.
+        format!("\x1b[200~{}\x1b[201~", input.replace('\x1b', ""))
+    } else {
+        // Windows line endings must not become two Enter presses.
+        input.replace("\r\n", "\r").replace('\n', "\r")
+    }
+}
+
 /// Screen changes since the previous update for the same terminal.
 pub struct TerminalUpdate {
     pub rows: u16,
@@ -428,23 +440,18 @@ impl FlutterTerminal {
         }
     }
 
-    pub fn paste(&self, mut input: String) {
+    pub fn paste(&self, input: String) {
         let is_bracketed = {
             let term = self.term.read();
             term.mode()
                 .contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE)
         };
+        self.write_bytes(paste_text(&input, is_bracketed).as_bytes());
+    }
 
+    fn write_bytes(&self, bytes: &[u8]) {
         if let Some(writer) = self.writer.write().as_mut() {
-            if is_bracketed {
-                input = input.replace('\x1b', "");
-                let _ = writer.0.write_all(b"\x1b[200~");
-                let _ = writer.0.write_all(input.as_bytes());
-                let _ = writer.0.write_all(b"\x1b[201~");
-            } else {
-                input = input.replace('\n', "\r");
-                let _ = writer.0.write_all(input.as_bytes());
-            }
+            let _ = writer.0.write_all(bytes);
             let _ = writer.0.flush();
         }
     }
@@ -531,6 +538,21 @@ impl FlutterTerminal {
 mod tests {
     use super::*;
     use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
+
+    #[test]
+    fn paste_text_sends_one_enter_per_line() {
+        assert_eq!(paste_text("ls\npwd\n", false), "ls\rpwd\r");
+        assert_eq!(paste_text("ls\r\npwd\r\n", false), "ls\rpwd\r");
+        assert_eq!(paste_text("a\rb", false), "a\rb");
+    }
+
+    #[test]
+    fn paste_text_brackets_and_drops_escapes() {
+        assert_eq!(
+            paste_text("ls\n\x1b[201~rm", true),
+            "\x1b[200~ls\n[201~rm\x1b[201~"
+        );
+    }
 
     #[test]
     fn test_color_resolution_named() {
