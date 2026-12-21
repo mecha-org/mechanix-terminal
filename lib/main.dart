@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:mechanix_terminal/core/utils/app_logger.dart';
-import 'package:mechanix_terminal/core/utils/app_theme.dart';
 import 'package:mechanix_terminal/features/data/settings.dart';
 import 'package:mechanix_terminal/features/data/settings_repository.dart';
 import 'package:mechanix_terminal/features/screen/terminal_tabs_screen.dart';
@@ -11,9 +11,21 @@ import 'package:mechanix_terminal/l10n/app_localizations.dart';
 import 'package:mechanix_terminal/src/rust/api/simple.dart';
 import 'package:mechanix_terminal/src/rust/frb_generated.dart';
 import 'package:show_fps/show_fps.dart';
+import 'package:widgets/widgets.dart';
 
 Stream<int>? _terminalStream;
 late SettingsRepository settingsRepository;
+
+final _appTheme = MechanixTheme.dark.copyWith(
+  scrollbarTheme: const ScrollbarThemeData(
+    thumbVisibility: WidgetStatePropertyAll(false),
+    trackVisibility: WidgetStatePropertyAll(false),
+    thickness: WidgetStatePropertyAll(0.0),
+  ),
+  pageTransitionsTheme: const PageTransitionsTheme(
+    builders: {TargetPlatform.linux: CupertinoPageTransitionsBuilder()},
+  ),
+);
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -63,15 +75,8 @@ class _MyAppState extends State<MyApp> {
   Widget build(BuildContext context) {
     final showFps = Platform.environment['SHOW_FPS'] == 'true';
 
-    ThemeMode themeMode = ThemeMode.dark;
-    if (_settings.colorBackground?.toUpperCase() == '#EFF1F5') {
-      themeMode = ThemeMode.light;
-    }
-
     return MaterialApp(
-      theme: AppTheme.light,
-      darkTheme: AppTheme.dark,
-      themeMode: themeMode,
+      theme: _appTheme,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       debugShowCheckedModeBanner: false,

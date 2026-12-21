@@ -165,7 +165,6 @@ class _TerminalViewState extends State<TerminalView>
     }
   }
 
-
   // ── SELECTION HELPERS ──────────────────────────────────────────────────────
 
   /// Convert a pixel offset to a terminal cell coordinate.
@@ -307,16 +306,13 @@ class _TerminalViewState extends State<TerminalView>
         );
 
         final backgroundColor =
-            _parseHexColor(widget.settings.colorBackground) ??
-            Theme.of(context).scaffoldBackgroundColor;
+            _parseHexColor(widget.settings.colorBackground) ?? Colors.black;
         final paintStyle = TerminalPaintStyle(
           fontSize: fontSize,
           cellWidth: charWidth,
           cellHeight: charHeight,
           textColor:
-              _parseHexColor(widget.settings.colorForeground) ??
-              Theme.of(context).textTheme.bodyMedium?.color ??
-              Colors.white,
+              _parseHexColor(widget.settings.colorForeground) ?? Colors.white,
           backgroundColor: backgroundColor,
           cursorColor:
               _parseHexColor(widget.settings.colorCursor) ?? Colors.white70,

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:widgets/widgets.dart';
 
 class SettingsTile extends StatelessWidget {
   final String label, value;
@@ -13,35 +14,15 @@ class SettingsTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListTile(
+    final mutedColor = context.colorScheme.onSurfaceVariant;
+
+    return MechanixListTile(
       onTap: onTap,
-      dense: true,
-      splashColor: Colors.transparent,
-      hoverColor: Colors.white.withValues(alpha: 0.05),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 2),
-      title: Text(
-        label,
-        style: const TextStyle(
-          color: Color(0xFFCDD6F4),
-          fontFamily: 'monospace',
-          fontSize: 14,
-        ),
-      ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            value,
-            style: const TextStyle(
-              color: Color(0xFF6C7086),
-              fontFamily: 'monospace',
-              fontSize: 13,
-            ),
-          ),
-          const SizedBox(width: 4),
-          const Icon(Icons.chevron_right, color: Color(0xFF6C7086), size: 18),
-        ],
-      ),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+      labelText: label,
+      trailingText: value,
+      trailingTextColor: mutedColor,
+      trailingWidgets: [Icon(Icons.chevron_right, color: mutedColor, size: 18)],
     );
   }
 }
