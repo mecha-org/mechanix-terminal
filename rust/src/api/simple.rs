@@ -1,4 +1,4 @@
-use crate::terminal::{FlutterTerminal, TerminalUpdate};
+use crate::terminal::{FlutterTerminal, SearchResult, TerminalUpdate};
 use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -148,6 +148,31 @@ pub fn send_key(id: u32, normal_seq: String, app_seq: String) {
     let lock = terminals().read();
     if let Some(t) = lock.get(&id) {
         t.send_key(&normal_seq, &app_seq);
+    }
+}
+
+/// Searches the screen and history for plain text and jumps to the first (oldest) match.
+#[flutter_rust_bridge::frb(sync)]
+pub fn search_terminal(id: u32, query: String) -> SearchResult {
+    let lock = terminals().read();
+    lock.get(&id).map(|t| t.search(&query)).unwrap_or_default()
+}
+
+/// Moves to the previous (older) or next (newer) search match, wrapping around.
+#[flutter_rust_bridge::frb(sync)]
+pub fn search_terminal_step(id: u32, backward: bool) -> SearchResult {
+    let lock = terminals().read();
+    lock.get(&id)
+        .map(|t| t.search_step(backward))
+        .unwrap_or_default()
+}
+
+/// Frees the saved search matches when the search bar closes.
+#[flutter_rust_bridge::frb(sync)]
+pub fn clear_terminal_search(id: u32) {
+    let lock = terminals().read();
+    if let Some(t) = lock.get(&id) {
+        t.clear_search();
     }
 }
 

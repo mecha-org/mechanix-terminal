@@ -1,8 +1,9 @@
 use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::grid::{Dimensions, GridCell};
-use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::index::{Column, Direction, Line, Point};
 use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
 use alacritty_terminal::term::{Config, Term, TermDamage, TermMode};
 use alacritty_terminal::vte::ansi;
 use parking_lot::{Mutex, RwLock};
@@ -10,7 +11,7 @@ use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 // use std::collections::hash_map::DefaultHasher;
 // use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -33,6 +34,98 @@ fn paste_text(input: &str, bracketed: bool) -> String {
     } else {
         // Windows line endings must not become two Enter presses.
         input.replace("\r\n", "\r").replace('\n', "\r")
+    }
+}
+
+/// The current search match. `index` counts from the oldest match (1-based);
+/// `index == 0` and `total == 0` mean nothing was found. Rows and columns are
+/// screen positions after scrolling to the match.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchResult {
+    pub index: u32,
+    pub total: u32,
+    pub start_row: i32,
+    pub start_col: u16,
+    pub end_row: i32,
+    pub end_col: u16,
+}
+
+/// Most matches counted, so a one-letter search over a long history stays small.
+const MAX_SEARCH_MATCHES: usize = 10_000;
+
+/// Makes [query] match as plain text: regex special characters are escaped.
+fn escape_search(query: &str) -> String {
+    let mut escaped = String::with_capacity(query.len() * 2);
+    for c in query.chars() {
+        if "\\.+*?()|[]{}^$#&-~".contains(c) {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
+/// One tab's search: the compiled query and every match, oldest first.
+struct SearchState {
+    regex: RegexSearch,
+    matches: Vec<Match>,
+    index: usize,
+    /// The terminal's output count when `matches` were found.
+    output_count: u64,
+}
+
+impl SearchState {
+    /// Builds a search for plain text; `None` for an empty query.
+    fn new(query: &str) -> Option<Self> {
+        if query.is_empty() {
+            return None;
+        }
+        Some(Self {
+            regex: RegexSearch::new(&escape_search(query)).ok()?,
+            matches: Vec::new(),
+            index: 0,
+            output_count: u64::MAX,
+        })
+    }
+
+    /// Finds every match from the oldest history line to the bottom of the screen.
+    fn find_all<T>(&mut self, term: &Term<T>, output_count: u64) {
+        let start = Point::new(term.topmost_line(), Column(0));
+        let end = Point::new(term.bottommost_line(), term.last_column());
+        self.matches = RegexIter::new(start, end, Direction::Right, term, &mut self.regex)
+            .take(MAX_SEARCH_MATCHES)
+            .collect();
+        self.index = self.index.min(self.matches.len().saturating_sub(1));
+        self.output_count = output_count;
+    }
+
+    /// Scrolls to the current match and returns where it is on screen.
+    fn focus<T: alacritty_terminal::event::EventListener>(
+        &self,
+        term: &mut Term<T>,
+    ) -> SearchResult {
+        let Some(found) = self.matches.get(self.index) else {
+            return SearchResult::default();
+        };
+        term.scroll_to_point(*found.start());
+
+        let offset = term.grid().display_offset() as i32;
+        let last_row = term.screen_lines() as i32 - 1;
+        let (start, end) = (found.start(), found.end());
+        // A match running past the bottom edge is cut at the edge.
+        let (end_row, end_col) = if end.line.0 + offset > last_row {
+            (last_row, term.last_column().0 as u16)
+        } else {
+            (end.line.0 + offset, end.column.0 as u16)
+        };
+        SearchResult {
+            index: self.index as u32 + 1,
+            total: self.matches.len() as u32,
+            start_row: start.line.0 + offset,
+            start_col: start.column.0 as u16,
+            end_row,
+            end_col,
+        }
     }
 }
 
@@ -83,6 +176,8 @@ pub struct FlutterTerminal {
     pub is_closed: Arc<AtomicBool>,
     child_pid: Option<i32>,
     sent: Mutex<SentState>,
+    output_count: Arc<AtomicU64>,
+    search: Mutex<Option<SearchState>>,
 }
 
 #[cfg(unix)]
@@ -378,6 +473,7 @@ impl FlutterTerminal {
         let term = Arc::new(RwLock::new(term));
         let dirty = Arc::new(AtomicBool::new(true));
         let is_closed = Arc::new(AtomicBool::new(false));
+        let output_count = Arc::new(AtomicU64::new(0));
 
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "bash".to_string());
         let mut cmd = CommandBuilder::new(&shell);
@@ -395,6 +491,7 @@ impl FlutterTerminal {
         let term_clone = Arc::clone(&term);
         let dirty_clone = Arc::clone(&dirty);
         let is_closed_clone = Arc::clone(&is_closed);
+        let output_count_clone = Arc::clone(&output_count);
 
         thread::spawn(move || {
             let mut processor: ansi::Processor<NoopTimeout> = ansi::Processor::new();
@@ -410,6 +507,7 @@ impl FlutterTerminal {
                     Ok(n) => {
                         let mut term_lock = term_clone.write();
                         processor.advance(&mut *term_lock, &buf[..n]);
+                        output_count_clone.fetch_add(1, Ordering::SeqCst);
                         dirty_clone.store(true, Ordering::SeqCst);
                     }
                     Err(_) => {
@@ -430,6 +528,8 @@ impl FlutterTerminal {
             is_closed,
             child_pid,
             sent: Mutex::new(SentState::default()),
+            output_count,
+            search: Mutex::new(None),
         })
     }
 
@@ -472,7 +572,55 @@ impl FlutterTerminal {
                 pixel_height: 0,
             });
         }
+        // Resizing re-wraps lines, which moves saved search matches.
+        self.output_count.fetch_add(1, Ordering::SeqCst);
         self.dirty.store(true, Ordering::SeqCst);
+    }
+
+    /// Starts a new search and jumps to the first match (oldest, nearest the top).
+    pub fn search(&self, query: &str) -> SearchResult {
+        let mut search = self.search.lock();
+        *search = SearchState::new(query);
+        let Some(state) = search.as_mut() else {
+            return SearchResult::default();
+        };
+        let mut term = self.term.write();
+        state.find_all(&term, self.output_count.load(Ordering::SeqCst));
+        state.index = 0;
+        let result = state.focus(&mut term);
+        self.dirty.store(true, Ordering::SeqCst);
+        result
+    }
+
+    /// Moves to the previous (older) or next (newer) match, wrapping around.
+    pub fn search_step(&self, backward: bool) -> SearchResult {
+        let mut search = self.search.lock();
+        let Some(state) = search.as_mut() else {
+            return SearchResult::default();
+        };
+        let mut term = self.term.write();
+        // New output arrived: find the matches again, keeping the position number.
+        let output_count = self.output_count.load(Ordering::SeqCst);
+        if state.output_count != output_count {
+            state.find_all(&term, output_count);
+        }
+        let total = state.matches.len();
+        if total == 0 {
+            return SearchResult::default();
+        }
+        state.index = if backward {
+            (state.index + total - 1) % total
+        } else {
+            (state.index + 1) % total
+        };
+        let result = state.focus(&mut term);
+        self.dirty.store(true, Ordering::SeqCst);
+        result
+    }
+
+    /// Frees the saved matches when the search bar closes.
+    pub fn clear_search(&self) {
+        *self.search.lock() = None;
     }
 
     /// Returns the rows changed since the previous call, or `None` if nothing visible changed.
@@ -538,6 +686,130 @@ impl FlutterTerminal {
 mod tests {
     use super::*;
     use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
+
+    /// A 10-row, 40-column terminal fed with [text] (lines separated by \r\n).
+    fn term_with(text: &str) -> Term<VoidListener> {
+        let dims = SimpleDimensions { cols: 40, rows: 10 };
+        let mut term = Term::new(Config::default(), &dims, VoidListener);
+        let mut processor = ansi::Processor::<NoopTimeout>::new();
+        processor.advance(&mut term, text.as_bytes());
+        term
+    }
+
+    /// 30 lines with "needle" on lines 0, 10 and 20; the first two end up in history.
+    fn needle_lines() -> String {
+        (0..30)
+            .map(|i| {
+                let needle = if i % 10 == 0 { " needle" } else { "" };
+                format!("line {i}{needle}\r\n")
+            })
+            .collect()
+    }
+
+    fn search(term: &mut Term<VoidListener>, query: &str) -> (Option<SearchState>, SearchResult) {
+        let Some(mut state) = SearchState::new(query) else {
+            return (None, SearchResult::default());
+        };
+        state.find_all(term, 0);
+        state.index = 0;
+        let result = state.focus(term);
+        (Some(state), result)
+    }
+
+    #[test]
+    fn search_finds_matches_in_history_and_starts_at_the_first() {
+        let mut term = term_with(&needle_lines());
+
+        let (_, result) = search(&mut term, "needle");
+
+        assert_eq!((result.index, result.total), (1, 3));
+        // The first match is "line 0 needle", deep in history, so the view
+        // scrolls up until it is the top row.
+        assert!(term.grid().display_offset() > 0);
+        assert_eq!(result.start_row, 0);
+        assert_eq!((result.start_col, result.end_col), (7, 12));
+        assert_eq!(result.start_row, result.end_row);
+    }
+
+    #[test]
+    fn search_step_moves_forward_and_back_with_wrap_around() {
+        let mut term = term_with(&needle_lines());
+        let (state, _) = search(&mut term, "needle");
+        let mut state = state.unwrap();
+        let step = |state: &mut SearchState, term: &mut Term<VoidListener>, backward: bool| {
+            state.index = (state.index + if backward { 2 } else { 1 }) % 3;
+            state.focus(term).index
+        };
+
+        // Next: 1 -> 2 -> 3 -> wraps to 1.
+        assert_eq!(step(&mut state, &mut term, false), 2);
+        assert_eq!(step(&mut state, &mut term, false), 3);
+        // "line 20 needle" is one line above the screen, so the view stays scrolled.
+        assert!((0..10).contains(&state.focus(&mut term).start_row));
+        assert_eq!(step(&mut state, &mut term, false), 1);
+        // Previous: 1 wraps to 3.
+        assert_eq!(step(&mut state, &mut term, true), 3);
+    }
+
+    #[test]
+    fn search_uses_smart_case() {
+        let mut term = term_with("Error here\r\nerror there\r\n");
+        assert_eq!(search(&mut term, "error").1.total, 2);
+        assert_eq!(search(&mut term, "Error").1.total, 1);
+    }
+
+    #[test]
+    fn search_matches_special_characters_literally() {
+        let mut term = term_with("a.b axb (x) a+b\r\n");
+        assert_eq!(search(&mut term, "a.b").1.total, 1);
+        assert_eq!(search(&mut term, "(x)").1.total, 1);
+        assert_eq!(search(&mut term, "a+b").1.total, 1);
+        assert_eq!(escape_search("a.b*(c)"), "a\\.b\\*\\(c\\)");
+    }
+
+    #[test]
+    fn search_without_matches_or_text_is_zero() {
+        let mut term = term_with("nothing to see\r\n");
+        assert_eq!(search(&mut term, "needle").1, SearchResult::default());
+        assert!(search(&mut term, "").0.is_none());
+    }
+
+    #[test]
+    fn search_stops_counting_at_the_limit() {
+        let line = "x ".repeat(20);
+        let text: String = (0..600).map(|_| format!("{line}\r\n")).collect();
+        let mut term = term_with(&text);
+        assert_eq!(search(&mut term, "x").1.total as usize, MAX_SEARCH_MATCHES);
+    }
+
+    #[test]
+    fn search_cuts_a_match_at_the_bottom_edge() {
+        let mut term = term_with("");
+        let mut state = SearchState::new("abc").unwrap();
+        // A match that starts on the last row and wraps past it.
+        state.matches = vec![Point::new(Line(9), Column(38))..=Point::new(Line(10), Column(1))];
+        let result = state.focus(&mut term);
+        assert_eq!((result.start_row, result.start_col), (9, 38));
+        assert_eq!((result.end_row, result.end_col), (9, 39));
+    }
+
+    #[test]
+    fn terminal_search_picks_up_new_output() {
+        let term = FlutterTerminal::new(10, 40, None).expect("Terminal should create");
+        let mut processor = ansi::Processor::<NoopTimeout>::new();
+        processor.advance(&mut *term.term.write(), b"\r\nfind-me-1\r\n");
+        let first = term.search("find-me");
+        assert!(first.total >= 1);
+
+        // New output counts as a change, so the next step searches again.
+        processor.advance(&mut *term.term.write(), b"\r\nfind-me-2\r\n");
+        term.output_count.fetch_add(1, Ordering::SeqCst);
+        let next = term.search_step(true);
+        assert_eq!(next.total, first.total + 1);
+
+        term.clear_search();
+        assert_eq!(term.search_step(true), SearchResult::default());
+    }
 
     #[test]
     fn paste_text_sends_one_enter_per_line() {
@@ -624,7 +896,11 @@ mod tests {
     }
 
     fn test_term(rows: usize, cols: usize) -> Term<VoidListener> {
-        Term::new(Config::default(), &SimpleDimensions { cols, rows }, VoidListener)
+        Term::new(
+            Config::default(),
+            &SimpleDimensions { cols, rows },
+            VoidListener,
+        )
     }
 
     fn indices(update: &TerminalUpdate) -> Vec<u16> {
@@ -689,7 +965,10 @@ mod tests {
         let mut sent = SentState::default();
         build_update(&mut term, &mut sent, false, false);
 
-        term.resize(SimpleDimensions { cols: 100, rows: 30 });
+        term.resize(SimpleDimensions {
+            cols: 100,
+            rows: 30,
+        });
         let update = build_update(&mut term, &mut sent, false, false).expect("Resized");
         assert!(update.full);
         assert_eq!((update.rows, update.cols), (30, 100));

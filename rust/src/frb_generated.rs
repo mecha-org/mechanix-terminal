@@ -37,7 +37,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.11.1";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1528845064;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 98720553;
 
 // Section: executor
 
@@ -74,6 +74,38 @@ fn wire__crate__api__simple__add_terminal_impl(
                 let output_ok = Result::<_, ()>::Ok(crate::api::simple::add_terminal(
                     api_rows, api_cols, api_cwd,
                 ))?;
+                Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__simple__clear_terminal_search_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "clear_terminal_search",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_id = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Result::<_, ()>::Ok({
+                    crate::api::simple::clear_terminal_search(api_id);
+                })?;
                 Ok(output_ok)
             })())
         },
@@ -440,6 +472,72 @@ fn wire__crate__api__simple__scroll_terminal_impl(
         },
     )
 }
+fn wire__crate__api__simple__search_terminal_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "search_terminal",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_id = <u32>::sse_decode(&mut deserializer);
+            let api_query = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok =
+                    Result::<_, ()>::Ok(crate::api::simple::search_terminal(api_id, api_query))?;
+                Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__simple__search_terminal_step_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "search_terminal_step",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_id = <u32>::sse_decode(&mut deserializer);
+            let api_backward = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Result::<_, ()>::Ok(crate::api::simple::search_terminal_step(
+                    api_id,
+                    api_backward,
+                ))?;
+                Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__simple__send_input_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -650,6 +748,26 @@ impl SseDecode for Option<crate::terminal::TerminalUpdate> {
     }
 }
 
+impl SseDecode for crate::terminal::SearchResult {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_index = <u32>::sse_decode(deserializer);
+        let mut var_total = <u32>::sse_decode(deserializer);
+        let mut var_startRow = <i32>::sse_decode(deserializer);
+        let mut var_startCol = <u16>::sse_decode(deserializer);
+        let mut var_endRow = <i32>::sse_decode(deserializer);
+        let mut var_endCol = <u16>::sse_decode(deserializer);
+        return crate::terminal::SearchResult {
+            index: var_index,
+            total: var_total,
+            start_row: var_startRow,
+            start_col: var_startCol,
+            end_row: var_endRow,
+            end_col: var_endCol,
+        };
+    }
+}
+
 impl SseDecode for crate::terminal::TerminalRow {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -727,10 +845,10 @@ fn pde_ffi_dispatcher_primary_impl(
 ) {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        2 => {
+        3 => {
             wire__crate__api__simple__create_terminal_stream_impl(port, ptr, rust_vec_len, data_len)
         }
-        5 => wire__crate__api__simple__init_app_impl(port, ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__simple__init_app_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -744,24 +862,49 @@ fn pde_ffi_dispatcher_sync_impl(
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
         1 => wire__crate__api__simple__add_terminal_impl(ptr, rust_vec_len, data_len),
-        3 => wire__crate__api__simple__get_terminal_cwd_impl(ptr, rust_vec_len, data_len),
-        4 => wire__crate__api__simple__get_terminal_update_impl(ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__simple__is_terminal_alt_screen_impl(ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__simple__is_terminal_app_cursor_impl(ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__simple__is_terminal_closed_impl(ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__simple__paste_terminal_impl(ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__simple__remove_terminal_impl(ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__simple__resize_terminal_impl(ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__simple__scroll_terminal_impl(ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__simple__send_input_impl(ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__simple__send_key_impl(ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__simple__set_active_terminal_impl(ptr, rust_vec_len, data_len),
+        2 => wire__crate__api__simple__clear_terminal_search_impl(ptr, rust_vec_len, data_len),
+        4 => wire__crate__api__simple__get_terminal_cwd_impl(ptr, rust_vec_len, data_len),
+        5 => wire__crate__api__simple__get_terminal_update_impl(ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__simple__is_terminal_alt_screen_impl(ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__simple__is_terminal_app_cursor_impl(ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__simple__is_terminal_closed_impl(ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__simple__paste_terminal_impl(ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__simple__remove_terminal_impl(ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__simple__resize_terminal_impl(ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__simple__scroll_terminal_impl(ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__simple__search_terminal_impl(ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__simple__search_terminal_step_impl(ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__simple__send_input_impl(ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__simple__send_key_impl(ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__simple__set_active_terminal_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
 
 // Section: rust2dart
 
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::terminal::SearchResult {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.index.into_into_dart().into_dart(),
+            self.total.into_into_dart().into_dart(),
+            self.start_row.into_into_dart().into_dart(),
+            self.start_col.into_into_dart().into_dart(),
+            self.end_row.into_into_dart().into_dart(),
+            self.end_col.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::terminal::SearchResult {}
+impl flutter_rust_bridge::IntoIntoDart<crate::terminal::SearchResult>
+    for crate::terminal::SearchResult
+{
+    fn into_into_dart(self) -> crate::terminal::SearchResult {
+        self
+    }
+}
 // Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::terminal::TerminalRow {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
@@ -903,6 +1046,18 @@ impl SseEncode for Option<crate::terminal::TerminalUpdate> {
         if let Some(value) = self {
             <crate::terminal::TerminalUpdate>::sse_encode(value, serializer);
         }
+    }
+}
+
+impl SseEncode for crate::terminal::SearchResult {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u32>::sse_encode(self.index, serializer);
+        <u32>::sse_encode(self.total, serializer);
+        <i32>::sse_encode(self.start_row, serializer);
+        <u16>::sse_encode(self.start_col, serializer);
+        <i32>::sse_encode(self.end_row, serializer);
+        <u16>::sse_encode(self.end_col, serializer);
     }
 }
 

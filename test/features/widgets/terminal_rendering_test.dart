@@ -9,6 +9,7 @@ import 'package:mechanix_terminal/features/data/settings.dart';
 import 'package:mechanix_terminal/features/data/terminal_screen.dart';
 import 'package:mechanix_terminal/features/screen/terminal_tabs_screen.dart';
 import 'package:mechanix_terminal/features/widgets/terminal_painter.dart';
+import 'package:mechanix_terminal/features/widgets/terminal_search_bar.dart';
 import 'package:mechanix_terminal/features/widgets/terminal_view.dart';
 import 'package:mechanix_terminal/src/rust/frb_generated.dart';
 import 'package:mechanix_terminal/src/rust/terminal.dart';
@@ -76,6 +77,45 @@ class MockRustLibApi implements RustLibApi {
 
   final List<String> pastes = [];
 
+  // Fake search: [searchTotal] matches, match i is on screen row i - 1, cols 2..4.
+  int searchTotal = 3;
+  int _searchIndex = 0;
+  final List<String> searches = [];
+  final List<bool> searchSteps = [];
+  int searchClears = 0;
+
+  SearchResult _searchResult() => _searchIndex == 0
+      ? const SearchResult(index: 0, total: 0, startRow: 0, startCol: 0, endRow: 0, endCol: 0)
+      : SearchResult(
+          index: _searchIndex,
+          total: searchTotal,
+          startRow: _searchIndex - 1,
+          startCol: 2,
+          endRow: _searchIndex - 1,
+          endCol: 4,
+        );
+
+  @override
+  SearchResult crateApiSimpleSearchTerminal({required int id, required String query}) {
+    searches.add(query);
+    _searchIndex = searchTotal > 0 ? 1 : 0;
+    return _searchResult();
+  }
+
+  @override
+  SearchResult crateApiSimpleSearchTerminalStep({required int id, required bool backward}) {
+    searchSteps.add(backward);
+    if (searchTotal > 0) {
+      _searchIndex = backward ? (_searchIndex + searchTotal - 2) % searchTotal + 1 : _searchIndex % searchTotal + 1;
+    }
+    return _searchResult();
+  }
+
+  @override
+  void crateApiSimpleClearTerminalSearch({required int id}) {
+    searchClears++;
+  }
+
   @override
   void crateApiSimpleRemoveTerminal({required int id}) {}
 
@@ -91,6 +131,11 @@ class MockRustLibApi implements RustLibApi {
   final List<({int id, String normalSeq, String appSeq})> sentKeys = [];
 
   void clearRecords() {
+    searchTotal = 3;
+    _searchIndex = 0;
+    searches.clear();
+    searchSteps.clear();
+    searchClears = 0;
     pastes.clear();
     sentInputs.clear();
     sentKeys.clear();
@@ -553,6 +598,34 @@ void main() {
       expect((shiftTab as TerminalNormalInput).text, '\x1b[Z');
     });
 
+    // flutter-elinux reports Shift or Caps Lock letters as uppercase keys.
+    const upperC = LogicalKeyboardKey(0x43);
+    const upperA = LogicalKeyboardKey(0x41);
+
+    test('Ctrl+letter sends the control character for uppercase keys too', () {
+      String? send(LogicalKeyboardKey key, PhysicalKeyboardKey physical, {bool shift = false, bool alt = false}) {
+        final result = resolveTerminalInput(
+          KeyDownEvent(physicalKey: physical, logicalKey: key, timeStamp: Duration.zero),
+          isCtrl: true,
+          isShift: shift,
+          isAlt: alt,
+        );
+        return (result as TerminalNormalInput?)?.text;
+      }
+
+      // Caps Lock on, no Shift: Ctrl+C must still stop the program.
+      expect(send(upperC, PhysicalKeyboardKey.keyC), '\x03');
+      // Caps Lock off, Shift held: Ctrl+Shift+A sends ^A like other terminals.
+      expect(send(upperA, PhysicalKeyboardKey.keyA, shift: true), '\x01');
+      expect(send(upperC, PhysicalKeyboardKey.keyC, alt: true), '\x1b\x03');
+      // Lowercase keys are unchanged.
+      expect(send(LogicalKeyboardKey.keyC, PhysicalKeyboardKey.keyC), '\x03');
+      expect(letterOf(LogicalKeyboardKey.keyT), 't');
+      expect(letterOf(const LogicalKeyboardKey(0x54)), 't');
+      expect(letterOf(LogicalKeyboardKey.digit1), isNull);
+      expect(letterOf(LogicalKeyboardKey.enter), isNull);
+    });
+
     test('Critical Ctrl shortcuts for nano, vim, htop, less resolve correctly', () {
       // Ctrl+O (Nano Save)
       final ctrlO = resolveTerminalInput(
@@ -967,17 +1040,53 @@ void main() {
       expect(copied, isNull);
     });
 
-    testWidgets('a small finger wobble still counts as a double-tap', (tester) async {
+    testWidgets('a second finger tap up to 100 px away still counts as a double-tap', (tester) async {
       await pumpTerminal(tester);
 
-      // Lands in the next cell but within the 18 px touch slop.
-      final wobble = Offset(cell.width * 0.6, 0);
-      expect(wobble.distance, lessThanOrEqualTo(kDoubleTapTouchSlop));
-      await tester.tapAt(at(8, 2));
-      await tester.tapAt(at(8, 2) + wobble);
+      // Fingers rarely land on the same spot: 40 px apart is well past the
+      // 18 px a single touch may move, but within the 100 px between taps.
+      await tester.tapAt(at(0, 2));
+      await tester.tapAt(at(0, 2) + const Offset(40, 0));
       await tester.pump();
 
       expect(copied, 'batman@mecha');
+    });
+
+    testWidgets('a second finger tap more than 100 px away is a new tap', (tester) async {
+      await pumpTerminal(tester);
+
+      await tester.tapAt(at(0, 2));
+      await tester.tapAt(at(0, 2) + const Offset(kDoubleTapSlop + 10, 0));
+      await tester.pump();
+
+      expect(copied, isNull);
+    });
+
+    testWidgets('the double-tap time starts when the first press is released', (tester) async {
+      await pumpTerminal(tester);
+
+      // Held for 250 ms, then pressed again 100 ms after release: 350 ms
+      // between presses, but within 300 ms of the release.
+      final first = await tester.startGesture(at(0, 2), kind: PointerDeviceKind.mouse);
+      await tester.pump(const Duration(milliseconds: 250));
+      await first.up();
+      await tester.pump(const Duration(milliseconds: 100));
+      final second = await tester.startGesture(at(0, 2), kind: PointerDeviceKind.mouse);
+      await second.up();
+      await tester.pump();
+
+      expect(copied, 'batman@mecha');
+    });
+
+    testWidgets('a press more than 300 ms after the release is a new tap', (tester) async {
+      await pumpTerminal(tester);
+
+      await tester.tapAt(at(0, 2), kind: PointerDeviceKind.mouse);
+      await tester.pump(kDoubleTapTimeout + const Duration(milliseconds: 50));
+      await tester.tapAt(at(0, 2), kind: PointerDeviceKind.mouse);
+      await tester.pump();
+
+      expect(copied, isNull);
     });
 
     testWidgets('moving during a double-tap does not shrink the word', (tester) async {
@@ -1280,6 +1389,349 @@ void main() {
       expect(mockApi.sentInputs.map((s) => s.input), ['\x0c', '\x03', '\x1f']);
       expect(tabCount(tester), 1);
       expect(fontSize(tester), 14);
+    });
+  });
+
+  group('Search bar', () {
+    Future<void> pumpTerminal(WidgetTester tester) async {
+      mockApi.clearRecords();
+      mockApi.currentUpdate = _fullUpdate(rows: 10, cols: 20, line: (i) => 'Line $i'.padRight(20));
+      mockApi.updates[1] = mockApi.currentUpdate!;
+      final tabController = TabController(length: 1, vsync: const TestVSync());
+      addTearDown(tabController.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: TerminalView(
+              terminalId: 1,
+              index: 0,
+              tabController: tabController,
+              settings: AppSettings(fontSize: 14.0, fontFamily: 'monospace'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> ctrlShift(WidgetTester tester, LogicalKeyboardKey key) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(key);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> openAndType(WidgetTester tester, String text) async {
+      await ctrlShift(tester, LogicalKeyboardKey.keyF);
+      await tester.enterText(find.byKey(const ValueKey('search_field')), text);
+      await tester.pumpAndSettle();
+    }
+
+    String counter(WidgetTester tester) => tester.widget<Text>(find.byKey(const ValueKey('search_counter'))).data!;
+    bool enabled(WidgetTester tester, String name) =>
+        tester
+            .widget<IconButton>(
+              find.descendant(of: find.byKey(ValueKey('search_$name')), matching: find.byType(IconButton)),
+            )
+            .onPressed !=
+        null;
+    TerminalSelectionPainter selection(WidgetTester tester) => tester
+        .widgetList<CustomPaint>(find.byType(CustomPaint))
+        .map((w) => w.painter)
+        .whereType<TerminalSelectionPainter>()
+        .single;
+    double terminalHeight(WidgetTester tester) => tester.getSize(find.byType(LayoutBuilder).first).height;
+
+    testWidgets('Ctrl+Shift+F opens the bar at the bottom, focused, and the terminal gets shorter', (tester) async {
+      await pumpTerminal(tester);
+      final fullHeight = terminalHeight(tester);
+      expect(find.byType(TerminalSearchBar), findsNothing);
+
+      await ctrlShift(tester, LogicalKeyboardKey.keyF);
+
+      expect(find.byType(TerminalSearchBar), findsOneWidget);
+      expect(terminalHeight(tester), fullHeight - TerminalSearchBar.height);
+      expect(tester.getBottomLeft(find.byType(TerminalSearchBar)).dy, tester.getBottomLeft(find.byType(TerminalView)).dy);
+      final field = tester.widget<TextField>(find.byKey(const ValueKey('search_field')));
+      expect(field.focusNode!.hasFocus, isTrue);
+      expect(counter(tester), '');
+      expect(enabled(tester, 'previous'), isFalse);
+      expect(enabled(tester, 'close'), isTrue);
+    });
+
+    testWidgets('typing searches, shows 1/n and selects the first match', (tester) async {
+      await pumpTerminal(tester);
+
+      await openAndType(tester, 'error');
+
+      expect(mockApi.searches.last, 'error');
+      expect(counter(tester), '1/3');
+      expect(selection(tester).selectionStart, (col: 2, row: 0));
+      expect(selection(tester).selectionEnd, (col: 4, row: 0));
+      expect(enabled(tester, 'previous'), isTrue);
+      expect(enabled(tester, 'next'), isTrue);
+    });
+
+    testWidgets('no result shows 0/0 and disables the arrows', (tester) async {
+      await pumpTerminal(tester);
+      mockApi.searchTotal = 0;
+
+      await openAndType(tester, 'xyz');
+
+      expect(counter(tester), '0/0');
+      expect(enabled(tester, 'previous'), isFalse);
+      expect(enabled(tester, 'next'), isFalse);
+      expect(selection(tester).selectionStart, isNull);
+    });
+
+    testWidgets('clearing the text blanks the counter and frees the search', (tester) async {
+      await pumpTerminal(tester);
+      await openAndType(tester, 'error');
+
+      await tester.enterText(find.byKey(const ValueKey('search_field')), '');
+      await tester.pumpAndSettle();
+
+      expect(counter(tester), '');
+      expect(mockApi.searchClears, 1);
+      expect(selection(tester).selectionStart, isNull);
+    });
+
+    Future<void> enter(WidgetTester tester, {bool shift = false}) async {
+      if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('Enter goes to the next match from the first, wrapping around', (tester) async {
+      await pumpTerminal(tester);
+      await openAndType(tester, 'error');
+      expect(counter(tester), '1/3');
+
+      await enter(tester);
+      expect(counter(tester), '2/3');
+      await enter(tester);
+      expect(counter(tester), '3/3');
+      await enter(tester);
+      expect(counter(tester), '1/3');
+      expect(mockApi.searchSteps, [false, false, false]);
+      expect(selection(tester).selectionStart, (col: 2, row: 0));
+    });
+
+    testWidgets('Shift+Enter goes to the previous match, wrapping around', (tester) async {
+      await pumpTerminal(tester);
+      await openAndType(tester, 'error');
+
+      await enter(tester, shift: true);
+      expect(counter(tester), '3/3');
+      await enter(tester, shift: true);
+      expect(counter(tester), '2/3');
+      await enter(tester);
+      expect(counter(tester), '3/3');
+      expect(mockApi.searchSteps, [true, true, false]);
+    });
+
+    testWidgets('the field keeps focus after Enter and "done" does not step again', (tester) async {
+      await pumpTerminal(tester);
+      await openAndType(tester, 'error');
+      final field = tester.widget<TextField>(find.byKey(const ValueKey('search_field')));
+
+      for (int i = 0; i < 3; i++) {
+        await enter(tester);
+        // flutter-elinux may also report Enter to the field as "done".
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+        expect(field.focusNode!.hasFocus, isTrue);
+      }
+
+      expect(mockApi.searchSteps, [false, false, false]);
+      expect(counter(tester), '1/3');
+    });
+
+    testWidgets('arrows and Ctrl+Shift+G/H move like Enter and Shift+Enter', (tester) async {
+      await pumpTerminal(tester);
+      await openAndType(tester, 'error');
+
+      await tester.tap(find.byKey(const ValueKey('search_next')));
+      await tester.pumpAndSettle();
+      expect(counter(tester), '2/3');
+      await tester.tap(find.byKey(const ValueKey('search_previous')));
+      await tester.pumpAndSettle();
+      expect(counter(tester), '1/3');
+      await ctrlShift(tester, LogicalKeyboardKey.keyG);
+      expect(counter(tester), '2/3');
+      await ctrlShift(tester, LogicalKeyboardKey.keyH);
+      expect(counter(tester), '1/3');
+
+      expect(mockApi.searchSteps, [false, true, false, true]);
+    });
+
+    testWidgets('Ctrl+Shift+J clears the highlight and keeps the bar open', (tester) async {
+      await pumpTerminal(tester);
+      await openAndType(tester, 'error');
+
+      await ctrlShift(tester, LogicalKeyboardKey.keyJ);
+
+      expect(selection(tester).selectionStart, isNull);
+      expect(find.byType(TerminalSearchBar), findsOneWidget);
+      expect(counter(tester), '1/3');
+    });
+
+    for (final close in ['button', 'Esc']) {
+      testWidgets('closing with the $close restores the terminal and keeps the match selected', (tester) async {
+        await pumpTerminal(tester);
+        final fullHeight = terminalHeight(tester);
+        await openAndType(tester, 'error');
+
+        if (close == 'button') {
+          await tester.tap(find.byKey(const ValueKey('search_close')));
+        } else {
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        }
+        await tester.pumpAndSettle();
+
+        expect(find.byType(TerminalSearchBar), findsNothing);
+        expect(terminalHeight(tester), fullHeight);
+        expect(mockApi.searchClears, 1);
+        expect(selection(tester).selectionStart, (col: 2, row: 0));
+
+        // Typing goes to the shell again.
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+        expect(mockApi.sentInputs.map((s) => s.input), ['a']);
+      });
+    }
+
+    testWidgets('search keys never reach the shell', (tester) async {
+      await pumpTerminal(tester);
+
+      await ctrlShift(tester, LogicalKeyboardKey.keyJ);
+      await ctrlShift(tester, LogicalKeyboardKey.keyG);
+      await ctrlShift(tester, LogicalKeyboardKey.keyH);
+      await ctrlShift(tester, LogicalKeyboardKey.keyF);
+
+      expect(mockApi.sentInputs, isEmpty);
+      expect(mockApi.sentKeys, isEmpty);
+      // G and H do nothing while the bar is closed.
+      expect(mockApi.searchSteps, isEmpty);
+    });
+
+    testWidgets('each tab keeps its own search', (tester) async {
+      mockApi.clearRecords();
+      mockApi.updates.clear();
+      mockApi.currentUpdate = _fullUpdate(rows: 10, cols: 20, line: (i) => 'Line $i'.padRight(20));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: TerminalTabs(
+            settings: AppSettings(fontSize: 14.0, fontFamily: 'monospace'),
+            onSettingsChanged: (_) {},
+            terminalStream: mockApi.streamController.stream,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await ctrlShift(tester, LogicalKeyboardKey.keyT); // second tab, now active
+      await openAndType(tester, 'error');
+      expect(find.byType(TerminalSearchBar), findsOneWidget);
+
+      Future<void> ctrl(LogicalKeyboardKey key) async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(key);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+      }
+
+      await ctrl(LogicalKeyboardKey.pageUp); // first tab: no bar
+      expect(find.byType(TerminalSearchBar), findsNothing);
+
+      await ctrl(LogicalKeyboardKey.pageDown); // back: bar and text still there
+      expect(find.byType(TerminalSearchBar), findsOneWidget);
+      expect(tester.widget<TextField>(find.byKey(const ValueKey('search_field'))).controller!.text, 'error');
+    });
+  });
+
+  group('Uppercase letter keys (Shift or Caps Lock on flutter-elinux)', () {
+    LogicalKeyboardKey upper(String letter) => LogicalKeyboardKey(letter.codeUnitAt(0));
+    PhysicalKeyboardKey physical(String letter) => switch (letter) {
+      'T' => PhysicalKeyboardKey.keyT,
+      'W' => PhysicalKeyboardKey.keyW,
+      'F' => PhysicalKeyboardKey.keyF,
+      'G' => PhysicalKeyboardKey.keyG,
+      'H' => PhysicalKeyboardKey.keyH,
+      'J' => PhysicalKeyboardKey.keyJ,
+      'A' => PhysicalKeyboardKey.keyA,
+      _ => PhysicalKeyboardKey.keyC,
+    };
+
+    Future<void> pumpTabs(WidgetTester tester) async {
+      mockApi.clearRecords();
+      mockApi.updates.clear();
+      mockApi.currentUpdate = _fullUpdate(rows: 10, cols: 20, line: (i) => 'Line $i'.padRight(20));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: TerminalTabs(
+            settings: AppSettings(fontSize: 14.0, fontFamily: 'monospace'),
+            onSettingsChanged: (_) {},
+            terminalStream: mockApi.streamController.stream,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    // Sends the uppercase key the way flutter-elinux does, with Ctrl (and Shift) held.
+    Future<void> press(WidgetTester tester, String letter, {bool shift = true}) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      // The 'web' tables accept any key label, so the uppercase key arrives as is.
+      await tester.sendKeyEvent(upper(letter), physicalKey: physical(letter), platform: 'web');
+      if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+    }
+
+    int tabCount(WidgetTester tester) => tester.widget<TabBar>(find.byType(TabBar)).tabs.length;
+
+    testWidgets('Ctrl+Shift+T and Ctrl+Shift+W open and close tabs', (tester) async {
+      await pumpTabs(tester);
+
+      await press(tester, 'T');
+      expect(tabCount(tester), 2);
+      await press(tester, 'W');
+      expect(tabCount(tester), 1);
+      expect(mockApi.sentInputs, isEmpty);
+    });
+
+    testWidgets('Ctrl+Shift+F/G/H/J control search without typing letters', (tester) async {
+      await pumpTabs(tester);
+
+      await press(tester, 'F');
+      expect(find.byType(TerminalSearchBar), findsOneWidget);
+      await tester.enterText(find.byKey(const ValueKey('search_field')), 'error');
+      await tester.pumpAndSettle();
+
+      await press(tester, 'H');
+      await press(tester, 'G');
+      expect(mockApi.searchSteps, [true, false]);
+      await press(tester, 'J');
+      final selection = tester
+          .widgetList<CustomPaint>(find.byType(CustomPaint))
+          .map((w) => w.painter)
+          .whereType<TerminalSelectionPainter>()
+          .first;
+      expect(selection.selectionStart, isNull);
+      expect(mockApi.sentInputs, isEmpty);
+    });
+
+    testWidgets('Ctrl+C with Caps Lock and Ctrl+Shift+A send control characters', (tester) async {
+      await pumpTabs(tester);
+
+      await press(tester, 'C', shift: false);
+      await press(tester, 'A');
+
+      expect(mockApi.sentInputs.map((s) => s.input), ['\x03', '\x01']);
     });
   });
 }

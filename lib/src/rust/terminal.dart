@@ -6,6 +6,48 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+/// The current search match. `index` counts from the oldest match (1-based);
+/// `index == 0` and `total == 0` mean nothing was found. Rows and columns are
+/// screen positions after scrolling to the match.
+class SearchResult {
+  final int index;
+  final int total;
+  final int startRow;
+  final int startCol;
+  final int endRow;
+  final int endCol;
+
+  const SearchResult({
+    required this.index,
+    required this.total,
+    required this.startRow,
+    required this.startCol,
+    required this.endRow,
+    required this.endCol,
+  });
+
+  @override
+  int get hashCode =>
+      index.hashCode ^
+      total.hashCode ^
+      startRow.hashCode ^
+      startCol.hashCode ^
+      endRow.hashCode ^
+      endCol.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SearchResult &&
+          runtimeType == other.runtimeType &&
+          index == other.index &&
+          total == other.total &&
+          startRow == other.startRow &&
+          startCol == other.startCol &&
+          endRow == other.endRow &&
+          endCol == other.endCol;
+}
+
 /// One visible screen row. `fg_colors`, `bg_colors` and `flags` hold one entry per column.
 class TerminalRow {
   final int index;

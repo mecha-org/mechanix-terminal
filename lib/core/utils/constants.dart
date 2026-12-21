@@ -2,6 +2,14 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
+String? letterOf(LogicalKeyboardKey key) {
+  final label = key.keyLabel;
+  if (label.length != 1) return null;
+  final letter = label.toLowerCase();
+  final code = letter.codeUnitAt(0);
+  return code >= 0x61 && code <= 0x7a ? letter : null;
+}
+
 /// Actions the app handles itself instead of sending the keys to the shell.
 enum AppShortcut {
   newTab,
@@ -37,9 +45,9 @@ AppShortcut? appShortcutFor(KeyEvent event) {
     return AppShortcut.zoomIn;
   }
   if (shift) {
-    return switch (key) {
-      LogicalKeyboardKey.keyT => AppShortcut.newTab,
-      LogicalKeyboardKey.keyW => AppShortcut.closeTab,
+    return switch (letterOf(key)) {
+      't' => AppShortcut.newTab,
+      'w' => AppShortcut.closeTab,
       _ => null,
     };
   }
@@ -50,6 +58,28 @@ AppShortcut? appShortcutFor(KeyEvent event) {
     LogicalKeyboardKey.numpadSubtract => AppShortcut.zoomOut,
     LogicalKeyboardKey.digit0 ||
     LogicalKeyboardKey.numpad0 => AppShortcut.zoomReset,
+    _ => null,
+  };
+}
+
+/// Search bar keys, as in GNOME Terminal.
+enum SearchShortcut { open, next, previous, clearHighlight }
+
+/// The search shortcut for [event]: Ctrl+Shift+F/G/H/J, or null.
+SearchShortcut? searchShortcutFor(KeyEvent event) {
+  final keys = HardwareKeyboard.instance;
+  if (event is KeyUpEvent ||
+      !keys.isControlPressed ||
+      !keys.isShiftPressed ||
+      keys.isAltPressed ||
+      keys.isMetaPressed) {
+    return null;
+  }
+  return switch (letterOf(event.logicalKey)) {
+    'f' => SearchShortcut.open,
+    'g' => SearchShortcut.next,
+    'h' => SearchShortcut.previous,
+    'j' => SearchShortcut.clearHighlight,
     _ => null,
   };
 }
@@ -513,13 +543,17 @@ TerminalInputResult? resolveTerminalInput(
     return const TerminalNormalInput('\x1b[Z');
   }
 
+  // Ctrl+letter is the same control character in either case (Shift, Caps Lock).
+  final letter = letterOf(key);
+  final ctrlLetter = letter == null
+      ? null
+      : String.fromCharCode(letter.codeUnitAt(0) - 0x60);
+
   // 4. Ctrl shortcuts (Ctrl alone, or Ctrl+Shift when not copy/paste)
   if (ctrl && !alt) {
     // Letters A-Z (\x01 - \x1a)
-    if (key.keyId >= LogicalKeyboardKey.keyA.keyId &&
-        key.keyId <= LogicalKeyboardKey.keyZ.keyId) {
-      final code = key.keyId - LogicalKeyboardKey.keyA.keyId + 1;
-      return TerminalNormalInput(String.fromCharCode(code));
+    if (ctrlLetter != null) {
+      return TerminalNormalInput(ctrlLetter);
     }
     final ctrlVal = ctrlMappings[key];
     if (ctrlVal != null) {
@@ -529,10 +563,8 @@ TerminalInputResult? resolveTerminalInput(
 
   // 5. Alt + Ctrl shortcuts (Ctrl+Alt combinations)
   if (ctrl && alt) {
-    if (key.keyId >= LogicalKeyboardKey.keyA.keyId &&
-        key.keyId <= LogicalKeyboardKey.keyZ.keyId) {
-      final code = key.keyId - LogicalKeyboardKey.keyA.keyId + 1;
-      return TerminalNormalInput('\x1b${String.fromCharCode(code)}');
+    if (ctrlLetter != null) {
+      return TerminalNormalInput('\x1b$ctrlLetter');
     }
     final ctrlVal = ctrlMappings[key];
     if (ctrlVal != null) {

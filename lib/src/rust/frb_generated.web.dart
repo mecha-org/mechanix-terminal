@@ -58,6 +58,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TerminalUpdate? dco_decode_opt_box_autoadd_terminal_update(dynamic raw);
 
   @protected
+  SearchResult dco_decode_search_result(dynamic raw);
+
+  @protected
   TerminalRow dco_decode_terminal_row(dynamic raw);
 
   @protected
@@ -116,6 +119,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TerminalUpdate? sse_decode_opt_box_autoadd_terminal_update(
     SseDeserializer deserializer,
   );
+
+  @protected
+  SearchResult sse_decode_search_result(SseDeserializer deserializer);
 
   @protected
   TerminalRow sse_decode_terminal_row(SseDeserializer deserializer);
@@ -194,6 +200,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     TerminalUpdate? self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_search_result(SearchResult self, SseSerializer serializer);
 
   @protected
   void sse_encode_terminal_row(TerminalRow self, SseSerializer serializer);
