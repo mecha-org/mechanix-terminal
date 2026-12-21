@@ -44,6 +44,11 @@ class _TerminalViewState extends State<TerminalView>
   ({int col, int row})? _selectionEnd;
   bool _isSelecting = false;
 
+  // ── SCROLL STATE ───────────────────────────────────────────────────────────
+  double _scrollRemainder = 0;
+  int? _touchPointer;
+  double _lastTouchY = 0;
+
   bool get _isActive => widget.tabController.index == widget.index;
 
   @override
@@ -165,6 +170,80 @@ class _TerminalViewState extends State<TerminalView>
     }
   }
 
+  // ── SCROLL HELPERS ─────────────────────────────────────────────────────────
+
+  /// Scrolls by [dy] pixels; positive moves towards older text.
+  void _scrollBy(double dy, double charHeight) {
+    _scrollRemainder += dy / charHeight;
+    final lines = _scrollRemainder.truncate();
+    if (lines == 0) return;
+    _scrollRemainder -= lines;
+
+    if (!isTerminalAltScreen(id: widget.terminalId)) {
+      scrollTerminal(id: widget.terminalId, lines: lines);
+      return;
+    }
+
+    // The alternate screen (man, less, vim) has no history, so send arrow keys.
+    final key =
+        appCursorKeys[lines > 0
+            ? LogicalKeyboardKey.arrowUp
+            : LogicalKeyboardKey.arrowDown]!;
+    sendKey(
+      id: widget.terminalId,
+      normalSeq: key.normalSeq * lines.abs(),
+      appSeq: key.appSeq * lines.abs(),
+    );
+  }
+
+  /// A scroll amount larger than any history; Alacritty clamps it to the top or bottom.
+  static const int _scrollToEdge = 1 << 30;
+
+  /// Handles Shift+PageUp/PageDown/Home/End on the normal screen.
+  /// Returns false on the alternate screen so the program receives the key.
+  bool _scrollByKey(LogicalKeyboardKey key) {
+    final page = _screen.rows > 1 ? _screen.rows - 1 : 1;
+    final lines = switch (key) {
+      LogicalKeyboardKey.pageUp => page,
+      LogicalKeyboardKey.pageDown => -page,
+      LogicalKeyboardKey.home => _scrollToEdge,
+      LogicalKeyboardKey.end => -_scrollToEdge,
+      _ => 0,
+    };
+    if (lines == 0 || isTerminalAltScreen(id: widget.terminalId)) return false;
+    scrollTerminal(id: widget.terminalId, lines: lines);
+    return true;
+  }
+
+  void _startTouchScroll(PointerDownEvent event) {
+    // Follow only the first finger so a second one cannot make the view jump.
+    if (_touchPointer != null) return;
+    _touchPointer = event.pointer;
+    _lastTouchY = event.localPosition.dy;
+    _scrollRemainder = 0;
+
+    if (!_focusNode.hasFocus) {
+      _focusNode.requestFocus();
+    }
+    if (_selectionStart != null) {
+      setState(() {
+        _selectionStart = null;
+        _selectionEnd = null;
+      });
+    }
+  }
+
+  void _updateTouchScroll(PointerMoveEvent event, double charHeight) {
+    if (event.pointer != _touchPointer) return;
+    _scrollBy(event.localPosition.dy - _lastTouchY, charHeight);
+    _lastTouchY = event.localPosition.dy;
+  }
+
+  void _endTouchScroll(PointerEvent event) {
+    if (event.pointer == _touchPointer) {
+      _touchPointer = null;
+    }
+  }
 
   // ── SELECTION HELPERS ──────────────────────────────────────────────────────
 
@@ -327,25 +406,17 @@ class _TerminalViewState extends State<TerminalView>
 
         return Listener(
           behavior: HitTestBehavior.opaque,
-          // ── Mouse-wheel scrolling ──────────────────────────────────────────────
+          // ── Mouse-wheel and touchpad scrolling ──────────────────────────────────────────────
           onPointerSignal: (pointerSignal) {
             if (pointerSignal is PointerScrollEvent) {
-              // Negate the dy to match Alacritty's scroll direction:
-              // Flutter: dy < 0 is wheel UP, dy > 0 is wheel DOWN
-              // Alacritty: positive delta scrolls UP (into history), negative delta scrolls DOWN
-              final int lines = (-pointerSignal.scrollDelta.dy / charHeight)
-                  .round();
-              if (lines != 0) {
-                scrollTerminal(id: widget.terminalId, lines: lines);
-              }
+              _scrollBy(-pointerSignal.scrollDelta.dy, charHeight);
             }
           },
-          // ── Left-button down: start selection ─────────────────────────────────
+          // ── Pointer down: track finger (touch) or start selection (mouse) ─────
           onPointerDown: (event) {
-            final isPrimary =
-                event.buttons == kPrimaryMouseButton ||
-                event.kind == PointerDeviceKind.touch;
-            if (isPrimary) {
+            if (event.kind == PointerDeviceKind.touch) {
+              _startTouchScroll(event);
+            } else if (event.buttons == kPrimaryMouseButton) {
               if (!_focusNode.hasFocus) {
                 _focusNode.requestFocus();
               }
@@ -363,12 +434,11 @@ class _TerminalViewState extends State<TerminalView>
               });
             }
           },
-          // ── Left-button drag: extend selection ────────────────────────────────
+          // ── Pointer move: scroll (touch) or extend selection (mouse) ──────────
           onPointerMove: (event) {
-            final isPrimary =
-                event.buttons == kPrimaryMouseButton ||
-                event.kind == PointerDeviceKind.touch;
-            if (_isSelecting && isPrimary) {
+            if (event.kind == PointerDeviceKind.touch) {
+              _updateTouchScroll(event, charHeight);
+            } else if (_isSelecting && event.buttons == kPrimaryMouseButton) {
               final cell = _pixelToCell(
                 event.localPosition,
                 charWidth,
@@ -381,9 +451,11 @@ class _TerminalViewState extends State<TerminalView>
               });
             }
           },
-          // ── Left-button up: finish & copy ─────────────────────────────────────
+          onPointerCancel: _endTouchScroll,
           onPointerUp: (event) {
-            if (_isSelecting) {
+            if (event.kind == PointerDeviceKind.touch) {
+              _endTouchScroll(event);
+            } else if (_isSelecting) {
               final isSingleTap =
                   _selectionStart != null &&
                   _selectionEnd != null &&
@@ -485,6 +557,11 @@ class _TerminalViewState extends State<TerminalView>
                           pasteTerminal(id: widget.terminalId, input: text);
                         }
                       });
+                      return KeyEventResult.handled;
+                    }
+
+                    // Shift+PageUp/PageDown/Home/End scroll the history on the normal screen.
+                    if (isShift && !isCtrl && !isAlt && !isMeta && _scrollByKey(key)) {
                       return KeyEventResult.handled;
                     }
 

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -78,16 +79,21 @@ class MockRustLibApi implements RustLibApi {
   void crateApiSimpleResizeTerminal({required int id, required int rows, required int cols}) {}
 
   @override
-  void crateApiSimpleScrollTerminal({required int id, required int lines}) {}
+  void crateApiSimpleScrollTerminal({required int id, required int lines}) {
+    scrolledLines.add(lines);
+  }
 
   bool isAppCursorValue = false;
   bool isAltScreenValue = false;
+  final List<int> scrolledLines = [];
   final List<({int id, String input})> sentInputs = [];
   final List<({int id, String normalSeq, String appSeq})> sentKeys = [];
 
   void clearRecords() {
+    scrolledLines.clear();
     sentInputs.clear();
     sentKeys.clear();
+    isAltScreenValue = false;
   }
 
   @override
@@ -788,6 +794,222 @@ void main() {
       await tester.pump();
       expect(mockApi.sentInputs.length, 2);
       expect(mockApi.sentInputs.last.input, '\r');
+    });
+  });
+
+  group('Scrolling', () {
+    const start = Offset(60, 200);
+
+    // Pumps a terminal and returns the height of one row.
+    Future<double> pumpTerminal(WidgetTester tester) async {
+      mockApi.clearRecords();
+      mockApi.currentUpdate = _fullUpdate(rows: 10, cols: 20, line: (i) => 'Line $i'.padRight(20));
+      final tabController = TabController(length: 1, vsync: const TestVSync());
+      addTearDown(tabController.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: TerminalView(
+              terminalId: 1,
+              index: 0,
+              tabController: tabController,
+              settings: AppSettings(fontSize: 14.0, fontFamily: 'monospace'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final row = find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.painter is TerminalRowPainter,
+      );
+      return tester.getSize(row.first).height;
+    }
+
+    int totalLines() => mockApi.scrolledLines.fold(0, (sum, lines) => sum + lines);
+
+    TerminalSelectionPainter selection(WidgetTester tester) => tester
+        .widgetList<CustomPaint>(find.byType(CustomPaint))
+        .map((w) => w.painter)
+        .whereType<TerminalSelectionPainter>()
+        .single;
+
+    testWidgets('finger drag scrolls by the distance moved without selecting', (tester) async {
+      final rowHeight = await pumpTerminal(tester);
+
+      final finger = await tester.startGesture(start);
+      await finger.moveBy(Offset(0, rowHeight * 3.5));
+      expect(totalLines(), 3);
+      await finger.moveBy(Offset(0, -rowHeight * 5));
+      await finger.up();
+      await tester.pump();
+
+      expect(totalLines(), -1);
+      expect(selection(tester).selectionStart, isNull);
+    });
+
+    testWidgets('slow finger drag keeps partial lines', (tester) async {
+      final rowHeight = await pumpTerminal(tester);
+
+      final finger = await tester.startGesture(start);
+      for (int i = 0; i < 9; i++) {
+        await finger.moveBy(Offset(0, rowHeight / 4));
+      }
+      await finger.up();
+
+      expect(totalLines(), 2);
+    });
+
+    testWidgets('small touchpad movements add up to whole lines', (tester) async {
+      final rowHeight = await pumpTerminal(tester);
+
+      final touchpad = TestPointer(21, PointerDeviceKind.mouse)..hover(start);
+      for (int i = 0; i < 9; i++) {
+        await tester.sendEventToBinding(touchpad.scroll(Offset(0, -rowHeight / 4)));
+      }
+
+      expect(totalLines(), 2);
+      expect(mockApi.sentKeys, isEmpty);
+    });
+
+    testWidgets('wheel sends arrow keys on the alternate screen', (tester) async {
+      final rowHeight = await pumpTerminal(tester);
+      mockApi.isAltScreenValue = true;
+
+      final wheel = TestPointer(21, PointerDeviceKind.mouse)..hover(start);
+      await tester.sendEventToBinding(wheel.scroll(Offset(0, rowHeight * 3.5)));
+      await tester.sendEventToBinding(wheel.scroll(Offset(0, -rowHeight * 2)));
+
+      expect(mockApi.scrolledLines, isEmpty);
+      expect(mockApi.sentKeys, [
+        (id: 1, normalSeq: '\x1b[B' * 3, appSeq: '\x1bOB' * 3),
+        (id: 1, normalSeq: '\x1b[A', appSeq: '\x1bOA'),
+      ]);
+    });
+
+    testWidgets('finger drag sends arrow keys on the alternate screen', (tester) async {
+      final rowHeight = await pumpTerminal(tester);
+      mockApi.isAltScreenValue = true;
+
+      final finger = await tester.startGesture(start);
+      await finger.moveBy(Offset(0, -rowHeight * 2.5));
+      await finger.up();
+
+      expect(mockApi.scrolledLines, isEmpty);
+      expect(mockApi.sentKeys, [
+        (id: 1, normalSeq: '\x1b[B' * 2, appSeq: '\x1bOB' * 2),
+      ]);
+    });
+
+    testWidgets('second finger is ignored', (tester) async {
+      final rowHeight = await pumpTerminal(tester);
+
+      final first = await tester.startGesture(start, pointer: 11);
+      final second = await tester.startGesture(const Offset(200, 100), pointer: 12);
+      await second.moveBy(Offset(0, rowHeight * 4.5));
+      await second.up();
+      expect(mockApi.scrolledLines, isEmpty);
+
+      await first.moveBy(Offset(0, rowHeight * 2.5));
+      await first.up();
+      expect(totalLines(), 2);
+    });
+
+    testWidgets('cancelled touch does not block the next drag', (tester) async {
+      final rowHeight = await pumpTerminal(tester);
+
+      final cancelled = await tester.startGesture(start, pointer: 11);
+      await cancelled.cancel();
+
+      final finger = await tester.startGesture(start, pointer: 12);
+      await finger.moveBy(Offset(0, rowHeight * 2.5));
+      await finger.up();
+
+      expect(totalLines(), 2);
+    });
+
+    Future<void> shiftKey(WidgetTester tester, LogicalKeyboardKey key) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(key);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    }
+
+    testWidgets('Shift+PageUp/PageDown scroll one screen minus one line', (tester) async {
+      await pumpTerminal(tester);
+
+      await shiftKey(tester, LogicalKeyboardKey.pageUp);
+      await shiftKey(tester, LogicalKeyboardKey.pageDown);
+
+      expect(mockApi.scrolledLines, [9, -9]);
+      expect(mockApi.sentInputs, isEmpty);
+      expect(mockApi.sentKeys, isEmpty);
+    });
+
+    testWidgets('Shift+Home/End jump to the top and bottom of the history', (tester) async {
+      await pumpTerminal(tester);
+
+      await shiftKey(tester, LogicalKeyboardKey.home);
+      await shiftKey(tester, LogicalKeyboardKey.end);
+
+      expect(mockApi.scrolledLines, [1 << 30, -(1 << 30)]);
+      expect(mockApi.sentInputs, isEmpty);
+      expect(mockApi.sentKeys, isEmpty);
+    });
+
+    testWidgets('holding Shift+PageUp scrolls on every repeat', (tester) async {
+      await pumpTerminal(tester);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.pageUp);
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.pageUp);
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.pageUp);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.pageUp);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+
+      expect(mockApi.scrolledLines, [9, 9, 9]);
+    });
+
+    testWidgets('Shift+PageUp goes to the program on the alternate screen', (tester) async {
+      await pumpTerminal(tester);
+      mockApi.isAltScreenValue = true;
+
+      await shiftKey(tester, LogicalKeyboardKey.pageUp);
+
+      expect(mockApi.scrolledLines, isEmpty);
+      expect(mockApi.sentInputs.map((s) => s.input), ['\x1b[5;2~']);
+    });
+
+    testWidgets('PageUp without Shift and Ctrl+Shift+PageUp do not scroll', (tester) async {
+      await pumpTerminal(tester);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageUp);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await shiftKey(tester, LogicalKeyboardKey.pageUp);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+
+      expect(mockApi.scrolledLines, isEmpty);
+      expect(mockApi.sentInputs.map((s) => s.input), ['\x1b[5~', '\x1b[5;6~']);
+    });
+
+    testWidgets('mouse drag selects, then a tap clears it and focuses the terminal', (tester) async {
+      final rowHeight = await pumpTerminal(tester);
+
+      final mouse = await tester.startGesture(const Offset(30, 30), kind: PointerDeviceKind.mouse);
+      await mouse.moveBy(Offset(40, rowHeight * 2));
+      await mouse.up();
+      await tester.pump();
+      expect(mockApi.scrolledLines, isEmpty);
+      expect(selection(tester).selectionStart, isNotNull);
+
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump();
+      await tester.tapAt(start);
+      await tester.pump();
+      expect(selection(tester).selectionStart, isNull);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(mockApi.sentInputs.single.input, '\r');
     });
   });
 }

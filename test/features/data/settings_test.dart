@@ -8,7 +8,7 @@ void main() {
 
       expect(settings.id, 0);
       expect(settings.fontSize, 14.0);
-      expect(settings.fontFamily, 'JetBrains Mono');
+      expect(settings.fontFamily, 'monospace');
       expect(settings.colorForeground, '#FFFFFF');
       expect(settings.colorBackground, '#000000');
       expect(settings.colorCursor, '#FFFFFF');

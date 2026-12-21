@@ -371,6 +371,14 @@ impl FlutterTerminal {
         let mut cmd = CommandBuilder::new(&shell);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        // git and systemd start less with the X option, which turns off the alternate screen
+        // that wheel and touch scrolling rely on. Use their defaults without X unless the user
+        // has set their own.
+        for (name, options) in [("LESS", "FR"), ("SYSTEMD_LESS", "FRSMK")] {
+            if std::env::var_os(name).is_none() {
+                cmd.env(name, options);
+            }
+        }
         if let Some(dir) = cwd {
             cmd.cwd(dir);
         }
