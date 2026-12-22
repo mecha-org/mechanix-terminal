@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -788,6 +789,570 @@ void main() {
       await tester.pump();
       expect(mockApi.sentInputs.length, 2);
       expect(mockApi.sentInputs.last.input, '\r');
+    });
+  });
+
+  group('Link detection', () {
+    List<String> cells(String text) => text.characters.toList();
+    // The link covering the first cell of [part] in [text].
+    String? linkOn(String text, String part) => linkAt(cells(text), text.indexOf(part))?.url;
+
+    test('finds https, http and www addresses', () {
+      expect(linkOn('go to https://example.com/a?b=1 now', 'example'), 'https://example.com/a?b=1');
+      expect(linkOn('http://example.com', 'http'), 'http://example.com');
+      expect(linkOn('see www.example.com', 'www'), 'https://www.example.com');
+      expect(linkOn('see www.example.com', '.com'), 'https://www.example.com');
+    });
+
+    test('leaves trailing punctuation and quotes out', () {
+      expect(linkOn('Read https://example.com/docs.', 'docs'), 'https://example.com/docs');
+      expect(linkOn('one https://example.com, two', 'example'), 'https://example.com');
+      expect(linkOn("'https://example.com'", 'example'), 'https://example.com');
+      expect(linkOn('(see https://example.com)', 'example'), 'https://example.com');
+    });
+
+    test('keeps brackets the address opened', () {
+      expect(
+        linkOn('https://en.wikipedia.org/wiki/Dart_(language).', 'wiki/'),
+        'https://en.wikipedia.org/wiki/Dart_(language)',
+      );
+      expect(linkOn('https://example.com/a[1]', 'example'), 'https://example.com/a[1]');
+    });
+
+    test('finds nothing next to the address', () {
+      expect(linkOn('see https://example.com', 'see'), isNull);
+      expect(linkAt(cells('see https://example.com'), 3), isNull); // the space
+      expect(linkOn('https://a.com https://b.com', 'b.com'), 'https://b.com');
+    });
+
+    test('ignores other schemes and plain text', () {
+      expect(linkOn('file:///etc/passwd', 'etc'), isNull);
+      expect(linkOn('ssh://host/path', 'host'), isNull);
+      expect(linkOn('javascript:alert(1)', 'alert'), isNull);
+      expect(linkOn('example.com', 'example'), isNull);
+      expect(linkOn('https://', 'https'), isNull);
+      expect(linkOn('https://.', 'https'), isNull);
+    });
+
+    test('maps cells after wide characters correctly', () {
+      // '日本' takes four cells: each character is followed by a spacer ('').
+      final row = ['日', '', '本', '', ' ', ...cells('https://x.jp')];
+      expect(linkAt(row, 5)?.url, 'https://x.jp');
+      expect(linkAt(row, row.length - 1)?.url, 'https://x.jp');
+      expect(linkAt(row, 1), isNull);
+    });
+
+    test('gives the first and last cell of the address', () {
+      final text = cells('Read https://example.com/docs. Done');
+      expect(linkAt(text, 10), (url: 'https://example.com/docs', start: 5, end: 28));
+      // After wide characters the cells, not the characters, are counted.
+      final row = ['日', '', '本', '', ' ', ...cells('https://x.jp'), '.'];
+      expect(linkAt(row, 6), (url: 'https://x.jp', start: 5, end: 16));
+      // A wide character inside the address takes its spacer with it.
+      final wide = [...cells('https://a.jp/'), '日', '', ' '];
+      expect(linkAt(wide, 0), (url: 'https://a.jp/日', start: 0, end: 14));
+    });
+  });
+
+  group('Open links', () {
+    late Offset origin;
+    late Size cell;
+    late List<String> opened;
+    String? copied;
+
+    TerminalRow row(int index, String text, {bool wraps = false, List<int> spacers = const []}) {
+      final flags = Uint16List(20);
+      for (final x in spacers) {
+        flags[x] = 512;
+      }
+      if (wraps) flags[19] = 128;
+      return TerminalRow(
+        index: index,
+        text: text.padRight(20 - spacers.length),
+        fgColors: Uint32List(20),
+        bgColors: Uint32List(20),
+        flags: flags,
+      );
+    }
+
+    Future<void> pumpTerminal(WidgetTester tester) async {
+      opened = [];
+      final original = openLink;
+      openLink = (url) async => opened.add(url);
+      addTearDown(() => openLink = original);
+      copied = null;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String?;
+        }
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+
+      mockApi.currentUpdate = TerminalUpdate(
+        rows: 5,
+        cols: 20,
+        full: true,
+        changedRows: [
+          row(0, 'see https://a.io/x.'),
+          // https://example.com/long wraps from row 1 onto row 2.
+          row(1, 'at https://example.c', wraps: true),
+          row(2, 'om/long done'),
+          row(3, '日本 https://x.jp', spacers: [1, 3]),
+          row(4, ''),
+        ],
+        cursorX: 0,
+        cursorY: 4,
+        cursorVisible: true,
+        isClosed: false,
+      );
+      // Another test may have left a screen for terminal 1.
+      mockApi.updates[1] = mockApi.currentUpdate!;
+      final tabController = TabController(length: 1, vsync: const TestVSync());
+      addTearDown(tabController.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: TerminalView(
+              terminalId: 1,
+              index: 0,
+              tabController: tabController,
+              settings: AppSettings(fontSize: 14.0, fontFamily: 'monospace'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final first = find.byWidgetPredicate((w) => w is CustomPaint && w.painter is TerminalRowPainter).first;
+      final style = (tester.widget<CustomPaint>(first).painter! as TerminalRowPainter).style;
+      origin = tester.getTopLeft(first);
+      cell = Size(style.cellWidth, style.cellHeight);
+    }
+
+    Offset at(int col, int row) => origin + Offset((col + 0.5) * cell.width, (row + 0.5) * cell.height);
+
+    Future<void> ctrlClick(WidgetTester tester, Offset position) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.tapAt(position, kind: PointerDeviceKind.mouse);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+    }
+
+    testWidgets('a tap on a web address opens it without the full stop', (tester) async {
+      await pumpTerminal(tester);
+
+      await tester.tapAt(at(10, 0));
+      await tester.pump();
+
+      expect(opened, ['https://a.io/x']);
+    });
+
+    testWidgets('a Ctrl+click opens the web address', (tester) async {
+      await pumpTerminal(tester);
+
+      await ctrlClick(tester, at(6, 0));
+
+      expect(opened, ['https://a.io/x']);
+    });
+
+    testWidgets('a plain mouse click does not open it', (tester) async {
+      await pumpTerminal(tester);
+
+      await tester.tapAt(at(10, 0), kind: PointerDeviceKind.mouse);
+      await tester.pump();
+
+      expect(opened, isEmpty);
+    });
+
+    testWidgets('a tap beside the address opens nothing', (tester) async {
+      await pumpTerminal(tester);
+
+      await tester.tapAt(at(1, 0));
+      await tester.pump();
+
+      expect(opened, isEmpty);
+    });
+
+    testWidgets('a drag that starts on the address selects instead of opening', (tester) async {
+      await pumpTerminal(tester);
+
+      final finger = await tester.startGesture(at(4, 0));
+      await finger.moveTo(at(14, 0));
+      await finger.up();
+      await tester.pump();
+
+      expect(opened, isEmpty);
+      expect(copied, 'https://a.i');
+    });
+
+    testWidgets('an address wrapped onto the next row opens in full', (tester) async {
+      await pumpTerminal(tester);
+
+      await tester.tapAt(at(2, 2));
+      await tester.pump();
+      await ctrlClick(tester, at(5, 1));
+
+      expect(opened, ['https://example.com/long', 'https://example.com/long']);
+    });
+
+    testWidgets('an address after wide characters opens, and copies stay right', (tester) async {
+      await pumpTerminal(tester);
+
+      await tester.tapAt(at(8, 3));
+      await tester.pump();
+      expect(opened, ['https://x.jp']);
+
+      // Selecting the row copies the wide characters once each.
+      final finger = await tester.startGesture(at(0, 3));
+      await finger.moveTo(at(16, 3));
+      await finger.up();
+      await tester.pump();
+      expect(copied, '日本 https://x.jp');
+    });
+  });
+
+  group('Link hover', () {
+    late Offset origin;
+    late Size cell;
+
+    TerminalRow row(int index, String text, {bool wraps = false}) {
+      final flags = Uint16List(20);
+      if (wraps) flags[19] = 128;
+      return TerminalRow(
+        index: index,
+        text: text.padRight(20),
+        fgColors: Uint32List(20),
+        bgColors: Uint32List(20),
+        flags: flags,
+      );
+    }
+
+    TerminalUpdate screen(List<TerminalRow> rows) => TerminalUpdate(
+      rows: 4,
+      cols: 20,
+      full: true,
+      changedRows: rows,
+      cursorX: 0,
+      cursorY: 3,
+      cursorVisible: true,
+      isClosed: false,
+    );
+
+    final linkScreen = [
+      row(0, 'see https://a.io/x.'),
+      // https://example.com/long wraps from row 1 onto row 2.
+      row(1, 'at https://example.c', wraps: true),
+      row(2, 'om/long done'),
+      row(3, ''),
+    ];
+
+    Future<void> pumpTerminal(WidgetTester tester, {Stream<int>? stream}) async {
+      final original = openLink;
+      openLink = (url) async {};
+      addTearDown(() => openLink = original);
+      mockApi.currentUpdate = screen(linkScreen);
+      // Another test may have left a screen for terminal 1.
+      mockApi.updates[1] = mockApi.currentUpdate!;
+      final tabController = TabController(length: 1, vsync: const TestVSync());
+      addTearDown(tabController.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: TerminalView(
+              terminalId: 1,
+              index: 0,
+              tabController: tabController,
+              settings: AppSettings(fontSize: 14.0, fontFamily: 'monospace'),
+              terminalStream: stream,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final first = find.byWidgetPredicate((w) => w is CustomPaint && w.painter is TerminalRowPainter).first;
+      final style = (tester.widget<CustomPaint>(first).painter! as TerminalRowPainter).style;
+      origin = tester.getTopLeft(first);
+      cell = Size(style.cellWidth, style.cellHeight);
+    }
+
+    Offset at(int col, int row) => origin + Offset((col + 0.5) * cell.width, (row + 0.5) * cell.height);
+
+    TerminalSelectionPainter overlay(WidgetTester tester) => tester
+        .widgetList<CustomPaint>(find.byType(CustomPaint))
+        .map((w) => w.painter)
+        .whereType<TerminalSelectionPainter>()
+        .single;
+
+    MouseCursor cursor(WidgetTester tester) => tester
+        .widget<MouseRegion>(
+          find.descendant(
+            of: find.byType(TerminalView),
+            matching: find.byWidgetPredicate((w) => w is MouseRegion && w.onExit != null),
+          ),
+        )
+        .cursor;
+
+    Future<TestGesture> mouseAt(WidgetTester tester, Offset position) async {
+      // Adding a mouse sends no hover, so start on the empty last row and move.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: at(0, 3));
+      await mouse.moveTo(position);
+      await tester.pump();
+      return mouse;
+    }
+
+    testWidgets('hovering a web address shows a hand and underlines it', (tester) async {
+      await pumpTerminal(tester);
+      final mouse = await mouseAt(tester, at(1, 0));
+      addTearDown(mouse.removePointer);
+      expect(overlay(tester).link, isNull);
+      expect(cursor(tester), MouseCursor.defer);
+
+      await mouse.moveTo(at(8, 0));
+      await tester.pump();
+
+      // "https://a.io/x" without the full stop: cells 4 to 17 of row 0.
+      expect(overlay(tester).link, (start: (col: 4, row: 0), end: (col: 17, row: 0)));
+      expect(cursor(tester), SystemMouseCursors.click);
+    });
+
+    testWidgets('a wrapped address is underlined on both rows', (tester) async {
+      await pumpTerminal(tester);
+      final mouse = await mouseAt(tester, at(2, 2));
+      addTearDown(mouse.removePointer);
+
+      expect(overlay(tester).link, (start: (col: 3, row: 1), end: (col: 6, row: 2)));
+    });
+
+    testWidgets('moving off the address removes the hand and the underline', (tester) async {
+      await pumpTerminal(tester);
+      final mouse = await mouseAt(tester, at(8, 0));
+      addTearDown(mouse.removePointer);
+
+      await mouse.moveTo(at(1, 0));
+      await tester.pump();
+
+      expect(overlay(tester).link, isNull);
+      expect(cursor(tester), MouseCursor.defer);
+    });
+
+    testWidgets('moving along the same address does not rebuild', (tester) async {
+      await pumpTerminal(tester);
+      final mouse = await mouseAt(tester, at(8, 0));
+      addTearDown(mouse.removePointer);
+      final before = overlay(tester);
+
+      await mouse.moveTo(at(12, 0));
+      await tester.pump();
+
+      expect(identical(overlay(tester), before), isTrue);
+    });
+
+    testWidgets('leaving the terminal clears the hover', (tester) async {
+      await pumpTerminal(tester);
+      final mouse = await mouseAt(tester, at(8, 0));
+      expect(cursor(tester), SystemMouseCursors.click);
+
+      await mouse.removePointer();
+      await tester.pump();
+
+      expect(overlay(tester).link, isNull);
+      expect(cursor(tester), MouseCursor.defer);
+    });
+
+    testWidgets('new output that moves the address away clears the underline', (tester) async {
+      await pumpTerminal(tester, stream: mockApi.streamController.stream);
+      final mouse = await mouseAt(tester, at(8, 0));
+      addTearDown(mouse.removePointer);
+      expect(overlay(tester).link, isNotNull);
+
+      mockApi.updates[1] = screen([row(0, 'plain text'), row(1, ''), row(2, ''), row(3, '')]);
+      mockApi.streamController.add(1);
+      // The event arrives during this pump; the rebuild it asks for is the next frame.
+      await tester.pump();
+      await tester.pump();
+
+      expect(overlay(tester).link, isNull);
+      expect(cursor(tester), MouseCursor.defer);
+    });
+
+    testWidgets('a finger tap does not underline', (tester) async {
+      await pumpTerminal(tester);
+
+      await tester.tapAt(at(8, 0));
+      await tester.pump();
+
+      expect(overlay(tester).link, isNull);
+    });
+  });
+
+  group('Links only in output', () {
+    late Offset origin;
+    late Size cell;
+    late List<String> opened;
+    const command = r'~ $ echo "https://github.com"';
+
+    TerminalRow row(int index, String text) => TerminalRow(
+      index: index,
+      text: text.padRight(40),
+      fgColors: Uint32List(40),
+      bgColors: Uint32List(40),
+      flags: Uint16List(40),
+    );
+
+    // [lines] from the top; the cursor sits on row [cursorY].
+    TerminalUpdate screen(List<String> lines, int cursorY) => TerminalUpdate(
+      rows: 4,
+      cols: 40,
+      full: true,
+      changedRows: [for (int i = 0; i < 4; i++) row(i, i < lines.length ? lines[i] : '')],
+      cursorX: 0,
+      cursorY: cursorY,
+      cursorVisible: true,
+      isClosed: false,
+    );
+
+    Future<void> pumpTerminal(WidgetTester tester, TerminalUpdate first) async {
+      opened = [];
+      final original = openLink;
+      openLink = (url) async => opened.add(url);
+      addTearDown(() => openLink = original);
+      mockApi.clearRecords();
+      mockApi.currentUpdate = first;
+      mockApi.updates[1] = first;
+      final tabController = TabController(length: 1, vsync: const TestVSync());
+      addTearDown(tabController.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: TerminalView(
+              terminalId: 1,
+              index: 0,
+              tabController: tabController,
+              settings: AppSettings(fontSize: 14.0, fontFamily: 'monospace'),
+              terminalStream: mockApi.streamController.stream,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final firstRow = find.byWidgetPredicate((w) => w is CustomPaint && w.painter is TerminalRowPainter).first;
+      final style = (tester.widget<CustomPaint>(firstRow).painter! as TerminalRowPainter).style;
+      origin = tester.getTopLeft(firstRow);
+      cell = Size(style.cellWidth, style.cellHeight);
+    }
+
+    Offset at(int col, int row) => origin + Offset((col + 0.5) * cell.width, (row + 0.5) * cell.height);
+
+    Future<void> show(WidgetTester tester, TerminalUpdate update) async {
+      mockApi.updates[1] = update;
+      mockApi.streamController.add(1);
+      await tester.pump();
+      await tester.pump();
+    }
+
+    Future<void> pressEnter(WidgetTester tester) async {
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+    }
+
+    ({({int col, int row}) start, ({int col, int row}) end})? underline(WidgetTester tester) => tester
+        .widgetList<CustomPaint>(find.byType(CustomPaint))
+        .map((w) => w.painter)
+        .whereType<TerminalSelectionPainter>()
+        .single
+        .link;
+
+    Future<TestGesture> mouseAt(WidgetTester tester, Offset position) async {
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: at(0, 3));
+      await mouse.moveTo(position);
+      await tester.pump();
+      return mouse;
+    }
+
+    testWidgets('the line being typed has no link', (tester) async {
+      await pumpTerminal(tester, screen([command], 0));
+      final mouse = await mouseAt(tester, at(15, 0));
+      addTearDown(mouse.removePointer);
+
+      expect(underline(tester), isNull);
+      await tester.tapAt(at(15, 0));
+      await tester.pump();
+      expect(opened, isEmpty);
+    });
+
+    testWidgets('after Enter the command has no link but its output does', (tester) async {
+      await pumpTerminal(tester, screen([command], 0));
+      await pressEnter(tester);
+      expect(mockApi.sentInputs.last.input, '\r');
+      await show(tester, screen([command, 'https://github.com', r'~ $'], 2));
+
+      final mouse = await mouseAt(tester, at(15, 0));
+      addTearDown(mouse.removePointer);
+      expect(underline(tester), isNull);
+
+      await mouse.moveTo(at(5, 1));
+      await tester.pump();
+      expect(underline(tester), (start: (col: 0, row: 1), end: (col: 17, row: 1)));
+
+      await tester.tapAt(at(15, 0));
+      await tester.tapAt(at(5, 1));
+      await tester.pump();
+      expect(opened, ['https://github.com']);
+    });
+
+    testWidgets('Enter inside a full-screen program remembers nothing', (tester) async {
+      mockApi.isAltScreenValue = true;
+      addTearDown(() => mockApi.isAltScreenValue = false);
+      await pumpTerminal(tester, screen([command], 0));
+      await pressEnter(tester);
+      await show(tester, screen([command, ''], 1));
+
+      final mouse = await mouseAt(tester, at(15, 0));
+      addTearDown(mouse.removePointer);
+
+      expect(underline(tester), isNotNull);
+    });
+
+    testWidgets('only the newest 200 command lines are remembered', (tester) async {
+      await pumpTerminal(tester, screen([command], 0));
+      await pressEnter(tester);
+      for (int i = 0; i < 200; i++) {
+        await show(tester, screen([command, 'cmd $i'], 1));
+        await pressEnter(tester);
+      }
+      await show(tester, screen([command, 'cmd 199', ''], 2));
+
+      // The first command was dropped, so its address links again.
+      final mouse = await mouseAt(tester, at(15, 0));
+      addTearDown(mouse.removePointer);
+      expect(underline(tester), isNotNull);
+    });
+
+    testWidgets('a repeated command stays remembered', (tester) async {
+      await pumpTerminal(tester, screen([command], 0));
+      await pressEnter(tester);
+      for (int i = 0; i < 199; i++) {
+        await show(tester, screen([command, 'cmd $i'], 1));
+        await pressEnter(tester);
+      }
+      // Running it again makes it the newest, so the next command does not drop it.
+      await show(tester, screen([command], 0));
+      await pressEnter(tester);
+      await show(tester, screen(['x', 'cmd 200'], 1));
+      await pressEnter(tester);
+      await show(tester, screen([command, 'cmd 200', ''], 2));
+
+      final mouse = await mouseAt(tester, at(15, 0));
+      addTearDown(mouse.removePointer);
+      expect(underline(tester), isNull);
     });
   });
 }

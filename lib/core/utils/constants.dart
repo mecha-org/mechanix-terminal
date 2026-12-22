@@ -2,6 +2,80 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
+/// A web address: http://, https:// or www. followed by characters that may
+/// appear in one. Built once; used only when a link is tapped.
+final RegExp _linkPattern = RegExp(r'(?:https?://|www\.)[^\s<>"`{}|\\^]+');
+
+/// Characters that end a sentence rather than an address.
+const String _linkTrailing = '.,:;!?\'"';
+
+/// [url] without trailing punctuation. A closing bracket stays only when the
+/// address opened it, as in `https://en.wikipedia.org/wiki/Dart_(language)`.
+String _trimLink(String url) {
+  var end = url.length;
+  while (end > 0) {
+    final last = url[end - 1];
+    if (_linkTrailing.contains(last)) {
+      end--;
+      continue;
+    }
+    final open = switch (last) {
+      ')' => '(',
+      ']' => '[',
+      _ => null,
+    };
+    if (open != null) {
+      final part = url.substring(0, end);
+      if (open.allMatches(part).length < last.allMatches(part).length) {
+        end--;
+        continue;
+      }
+    }
+    break;
+  }
+  return url.substring(0, end);
+}
+
+/// The web address covering [index] in [cells] (one string per cell, '' for
+/// a wide-character spacer), with its first and last cell, or null. Only
+/// http, https and www addresses are links; a www address is returned as https.
+({String url, int start, int end})? linkAt(List<String> cells, int index) {
+  if (index < 0 || index >= cells.length) return null;
+
+  // Where each cell starts in the joined text; a spacer belongs to the wide
+  // character before it.
+  final text = StringBuffer();
+  final starts = List<int>.filled(cells.length, 0);
+  for (int i = 0; i < cells.length; i++) {
+    starts[i] = cells[i].isEmpty && i > 0 ? starts[i - 1] : text.length;
+    text.write(cells[i]);
+  }
+
+  final offset = starts[index];
+  for (final match in _linkPattern.allMatches(text.toString())) {
+    if (match.start > offset) break;
+    final url = _trimLink(match[0]!);
+    // Trimming must leave something after the scheme or www.
+    final prefix = url.startsWith('https://')
+        ? 8
+        : url.startsWith('http://')
+        ? 7
+        : 4;
+    final urlEnd = match.start + url.length;
+    if (url.length > prefix && offset < urlEnd) {
+      // A wide character's spacer shares its start, so it is included too.
+      final start = starts.indexWhere((s) => s >= match.start);
+      final end = starts.lastIndexWhere((s) => s < urlEnd);
+      return (
+        url: url.startsWith('www.') ? 'https://$url' : url,
+        start: start,
+        end: end,
+      );
+    }
+  }
+  return null;
+}
+
 class Constants {
   static const String dbPath = '.config/mechanix_apps/terminal/objectbox';
 }
