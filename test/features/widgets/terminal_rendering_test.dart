@@ -79,22 +79,57 @@ class MockRustLibApi implements RustLibApi {
   void crateApiSimpleResizeTerminal({required int id, required int rows, required int cols}) {}
 
   @override
-  void crateApiSimpleScrollTerminal({required int id, required int lines}) {
+  bool crateApiSimpleScrollTerminal({required int id, required int lines}) {
     scrolledLines.add(lines);
+    return scrollMoves;
   }
+
+  /// Whether the view can still move; false at the top or bottom of the history.
+  bool scrollMoves = true;
 
   bool isAppCursorValue = false;
   bool isAltScreenValue = false;
   final List<int> scrolledLines = [];
   final List<({int id, String input})> sentInputs = [];
   final List<({int id, String normalSeq, String appSeq})> sentKeys = [];
+  final List<({int id, String normalSeq, String appSeq})> scrollKeys = [];
+
+  // Selection calls as 'start row,col,L|R', 'update row,col,L|R' or 'clear'.
+  final List<String> selectionCalls = [];
+  String? selectionText;
 
   void clearRecords() {
     scrolledLines.clear();
     sentInputs.clear();
     sentKeys.clear();
+    scrollKeys.clear();
+    selectionCalls.clear();
+    selectionText = null;
     isAltScreenValue = false;
+    scrollMoves = true;
   }
+
+  @override
+  void crateApiSimpleStartTerminalSelection({
+    required int id,
+    required int row,
+    required int col,
+    required bool rightHalf,
+  }) => selectionCalls.add('start $row,$col,${rightHalf ? 'R' : 'L'}');
+
+  @override
+  void crateApiSimpleUpdateTerminalSelection({
+    required int id,
+    required int row,
+    required int col,
+    required bool rightHalf,
+  }) => selectionCalls.add('update $row,$col,${rightHalf ? 'R' : 'L'}');
+
+  @override
+  void crateApiSimpleClearTerminalSelection({required int id}) => selectionCalls.add('clear');
+
+  @override
+  String? crateApiSimpleGetTerminalSelectionText({required int id}) => selectionText;
 
   @override
   bool crateApiSimpleIsTerminalAppCursor({required int id}) => isAppCursorValue;
@@ -110,6 +145,11 @@ class MockRustLibApi implements RustLibApi {
   @override
   void crateApiSimpleSendKey({required int id, required String normalSeq, required String appSeq}) {
     sentKeys.add((id: id, normalSeq: normalSeq, appSeq: appSeq));
+  }
+
+  @override
+  void crateApiSimpleSendScrollKey({required int id, required String normalSeq, required String appSeq}) {
+    scrollKeys.add((id: id, normalSeq: normalSeq, appSeq: appSeq));
   }
 
   @override
@@ -846,7 +886,7 @@ void main() {
       await tester.pump();
 
       expect(totalLines(), -1);
-      expect(selection(tester).selectionStart, isNull);
+      expect(mockApi.selectionCalls, isEmpty);
     });
 
     testWidgets('slow finger drag keeps partial lines', (tester) async {
@@ -882,7 +922,8 @@ void main() {
       await tester.sendEventToBinding(wheel.scroll(Offset(0, -rowHeight * 2)));
 
       expect(mockApi.scrolledLines, isEmpty);
-      expect(mockApi.sentKeys, [
+      expect(mockApi.sentKeys, isEmpty);
+      expect(mockApi.scrollKeys, [
         (id: 1, normalSeq: '\x1b[B' * 3, appSeq: '\x1bOB' * 3),
         (id: 1, normalSeq: '\x1b[A', appSeq: '\x1bOA'),
       ]);
@@ -897,7 +938,8 @@ void main() {
       await finger.up();
 
       expect(mockApi.scrolledLines, isEmpty);
-      expect(mockApi.sentKeys, [
+      expect(mockApi.sentKeys, isEmpty);
+      expect(mockApi.scrollKeys, [
         (id: 1, normalSeq: '\x1b[B' * 2, appSeq: '\x1bOB' * 2),
       ]);
     });
@@ -992,24 +1034,331 @@ void main() {
       expect(mockApi.sentInputs.map((s) => s.input), ['\x1b[5~', '\x1b[5;6~']);
     });
 
-    testWidgets('mouse drag selects, then a tap clears it and focuses the terminal', (tester) async {
+    ({int row, int col, bool right}) cellOf(String call) {
+      final parts = call.split(' ').last.split(',');
+      return (row: int.parse(parts[0]), col: int.parse(parts[1]), right: parts[2] == 'R');
+    }
+
+    List<String> updates() => mockApi.selectionCalls.where((c) => c.startsWith('update')).toList();
+
+    // Records text copied to the clipboard.
+    List<String> mockClipboard(WidgetTester tester) {
+      final copied = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      return copied;
+    }
+
+    // Top left corner of the text grid.
+    Offset gridOrigin(WidgetTester tester) => tester.getTopLeft(
+      find.byWidgetPredicate((w) => w is CustomPaint && w.painter is TerminalRowPainter).first,
+    );
+
+    testWidgets('mouse drag selects in Rust and copies its text, then a tap clears it', (tester) async {
       final rowHeight = await pumpTerminal(tester);
+      final copied = mockClipboard(tester);
+      mockApi.selectionText = 'Line 1\nLine 2';
 
       final mouse = await tester.startGesture(const Offset(30, 30), kind: PointerDeviceKind.mouse);
       await mouse.moveBy(Offset(40, rowHeight * 2));
       await mouse.up();
-      await tester.pump();
       expect(mockApi.scrolledLines, isEmpty);
-      expect(selection(tester).selectionStart, isNotNull);
+      expect(mockApi.selectionCalls.first, startsWith('start'));
+      final first = cellOf(mockApi.selectionCalls.first);
+      expect(cellOf(updates().last).row, first.row + 2);
+      expect(copied, ['Line 1\nLine 2']);
 
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pump();
       await tester.tapAt(start);
       await tester.pump();
-      expect(selection(tester).selectionStart, isNull);
+      expect(mockApi.selectionCalls.last, 'clear');
 
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       expect(mockApi.sentInputs.single.input, '\r');
+    });
+
+    testWidgets('mouse click without a drag copies nothing', (tester) async {
+      await pumpTerminal(tester);
+      final copied = mockClipboard(tester);
+
+      final mouse = await tester.startGesture(const Offset(30, 30), kind: PointerDeviceKind.mouse);
+      await mouse.up();
+
+      expect(mockApi.selectionCalls, [startsWith('start')]);
+      expect(copied, isEmpty);
+    });
+
+    testWidgets('selecting only blank cells keeps the selection and copies nothing', (tester) async {
+      await pumpTerminal(tester);
+      final copied = mockClipboard(tester);
+      mockApi.selectionText = null;
+
+      final finger = await tester.startGesture(start);
+      await finger.moveBy(const Offset(60, 0));
+      await finger.up();
+
+      expect(mockApi.selectionCalls, isNot(contains('clear')));
+      expect(copied, isEmpty);
+    });
+
+    testWidgets('the half of the cell pressed is sent, as in Alacritty', (tester) async {
+      final rowHeight = await pumpTerminal(tester);
+      final origin = gridOrigin(tester);
+      // The test font is square, so a cell is as wide as it is high.
+      final cell = origin + Offset(rowHeight * 3, rowHeight);
+
+      final left = await tester.startGesture(cell + const Offset(2, 2), kind: PointerDeviceKind.mouse);
+      await left.up();
+      final right = await tester.startGesture(cell + Offset(rowHeight - 2, 2), kind: PointerDeviceKind.mouse);
+      await right.up();
+
+      final starts = mockApi.selectionCalls.where((c) => c.startsWith('start')).toList();
+      expect(starts, ['start 1,3,L', 'start 1,3,R']);
+    });
+
+    testWidgets('finger moving sideways selects from where it touched and copies on lift', (tester) async {
+      await pumpTerminal(tester);
+      final copied = mockClipboard(tester);
+      mockApi.selectionText = 'Line';
+
+      final finger = await tester.startGesture(start);
+      await finger.moveBy(const Offset(10, 0));
+      expect(mockApi.selectionCalls, isEmpty);
+      await finger.moveBy(const Offset(40, 0));
+
+      final begin = cellOf(mockApi.selectionCalls.first);
+      final end = cellOf(updates().last);
+      expect(mockApi.selectionCalls.first, startsWith('start'));
+      expect(end.row, begin.row);
+      expect(end.col, greaterThan(begin.col));
+
+      await finger.up();
+      expect(copied, ['Line']);
+      expect(mockApi.scrolledLines, isEmpty);
+    });
+
+    testWidgets('selecting finger keeps selecting when it then moves down', (tester) async {
+      final rowHeight = await pumpTerminal(tester);
+
+      final finger = await tester.startGesture(const Offset(30, 30));
+      await finger.moveBy(const Offset(30, 0));
+      await finger.moveBy(Offset(0, rowHeight * 3));
+      await finger.up();
+
+      expect(cellOf(updates().last).row, cellOf(mockApi.selectionCalls.first).row + 3);
+      expect(mockApi.scrolledLines, isEmpty);
+    });
+
+    testWidgets('scrolling finger keeps scrolling when it then moves sideways', (tester) async {
+      final rowHeight = await pumpTerminal(tester);
+
+      final finger = await tester.startGesture(start);
+      await finger.moveBy(Offset(0, rowHeight * 2.5));
+      await finger.moveBy(const Offset(80, 0));
+      await finger.up();
+
+      expect(totalLines(), 2);
+      expect(mockApi.selectionCalls, isEmpty);
+    });
+
+    testWidgets('finger moving 20 px or less is a tap that clears the selection', (tester) async {
+      await pumpTerminal(tester);
+
+      final finger = await tester.startGesture(start);
+      await finger.moveBy(const Offset(20, 0));
+      await finger.moveBy(const Offset(-20, 20));
+      await finger.up();
+
+      expect(mockApi.scrolledLines, isEmpty);
+      expect(mockApi.selectionCalls, ['clear']);
+    });
+
+    testWidgets('cancelled touch is not a tap', (tester) async {
+      await pumpTerminal(tester);
+
+      final finger = await tester.startGesture(start);
+      await finger.cancel();
+
+      expect(mockApi.selectionCalls, isEmpty);
+    });
+
+    testWidgets('finger moving sideways selects on the alternate screen without arrow keys', (tester) async {
+      await pumpTerminal(tester);
+      mockApi.isAltScreenValue = true;
+
+      final finger = await tester.startGesture(start);
+      await finger.moveBy(const Offset(40, 0));
+      await finger.up();
+
+      expect(mockApi.selectionCalls.first, startsWith('start'));
+      expect(mockApi.sentKeys, isEmpty);
+      expect(mockApi.scrollKeys, isEmpty);
+      expect(mockApi.scrolledLines, isEmpty);
+    });
+
+    testWidgets('dragging a selection past the top edge scrolls, faster further out', (tester) async {
+      final rowHeight = await pumpTerminal(tester);
+      final top = gridOrigin(tester).dy;
+
+      final mouse = await tester.startGesture(Offset(30, top + rowHeight * 3), kind: PointerDeviceKind.mouse);
+      await mouse.moveTo(Offset(30, top - 4));
+      await tester.pump(const Duration(milliseconds: 15));
+      await tester.pump(const Duration(milliseconds: 15));
+      expect(mockApi.scrolledLines, [1, 1]);
+      // Each tick moves the selection end onto the text now under the pointer.
+      expect(updates().length, greaterThanOrEqualTo(3));
+
+      await mouse.moveTo(Offset(30, top - 44));
+      await tester.pump(const Duration(milliseconds: 15));
+      expect(mockApi.scrolledLines.last, 3);
+
+      // Back inside the text, scrolling stops.
+      await mouse.moveTo(Offset(30, top + rowHeight * 3));
+      final scrolled = mockApi.scrolledLines.length;
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(mockApi.scrolledLines.length, scrolled);
+      await mouse.up();
+    });
+
+    testWidgets('holding a selection at the end of the history sends no selection updates', (tester) async {
+      final rowHeight = await pumpTerminal(tester);
+      final top = gridOrigin(tester).dy;
+
+      final mouse = await tester.startGesture(Offset(30, top + rowHeight * 3), kind: PointerDeviceKind.mouse);
+      await mouse.moveTo(Offset(30, top - 4));
+      mockApi.scrollMoves = false; // Already at the top of the history.
+      final before = updates().length;
+      await tester.pump(const Duration(milliseconds: 15));
+      await tester.pump(const Duration(milliseconds: 15));
+      await tester.pump(const Duration(milliseconds: 15));
+
+      // The timer still tries to scroll, so moving further out or new history works.
+      expect(mockApi.scrolledLines, [1, 1, 1]);
+      expect(updates().length, before);
+      await mouse.up();
+    });
+
+    testWidgets('selecting finger past the bottom edge scrolls towards newer text until it lifts', (tester) async {
+      final rowHeight = await pumpTerminal(tester);
+      final bottom = gridOrigin(tester).dy + 10 * rowHeight;
+
+      final finger = await tester.startGesture(Offset(30, bottom - rowHeight * 2));
+      await finger.moveBy(const Offset(30, 0));
+      await finger.moveTo(Offset(60, bottom + 30));
+      await tester.pump(const Duration(milliseconds: 15));
+      expect(mockApi.scrolledLines, [-2]);
+
+      await finger.up();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(mockApi.scrolledLines, [-2]);
+    });
+
+    testWidgets('finger scroll on the alternate screen keeps the selection', (tester) async {
+      final rowHeight = await pumpTerminal(tester);
+      mockClipboard(tester);
+      mockApi.isAltScreenValue = true;
+      mockApi.selectionText = 'Line';
+
+      final select = await tester.startGesture(const Offset(30, 30));
+      await select.moveBy(const Offset(40, 0));
+      await select.up();
+      final finger = await tester.startGesture(start);
+      await finger.moveBy(Offset(0, -rowHeight * 2.5));
+      await finger.up();
+
+      expect(mockApi.scrollKeys, hasLength(1));
+      // Keys that only scroll go through sendScrollKey, which keeps the selection in Rust.
+      expect(mockApi.sentKeys, isEmpty);
+      expect(mockApi.selectionCalls, isNot(contains('clear')));
+    });
+
+    testWidgets('vertical finger scroll keeps the selection', (tester) async {
+      final rowHeight = await pumpTerminal(tester);
+      mockClipboard(tester);
+      mockApi.selectionText = 'Line';
+
+      final select = await tester.startGesture(const Offset(30, 30));
+      await select.moveBy(const Offset(40, 0));
+      await select.up();
+      final finger = await tester.startGesture(start);
+      await finger.moveBy(Offset(0, rowHeight * 2.5));
+      await finger.up();
+
+      expect(mockApi.selectionCalls, isNot(contains('clear')));
+      expect(totalLines(), 2);
+    });
+
+    testWidgets('wheel while dragging a selection moves its end with the text', (tester) async {
+      final rowHeight = await pumpTerminal(tester);
+
+      final mouse = await tester.startGesture(const Offset(30, 30), kind: PointerDeviceKind.mouse);
+      await mouse.moveBy(Offset(40, rowHeight));
+      final before = updates().length;
+      await tester.sendEventToBinding(
+        PointerScrollEvent(position: const Offset(70, 30), scrollDelta: Offset(0, -rowHeight * 2)),
+      );
+      expect(totalLines(), 2);
+      expect(updates().length, before + 1);
+      await mouse.up();
+    });
+
+    testWidgets('Ctrl+Shift+C copies the selected text from Rust', (tester) async {
+      await pumpTerminal(tester);
+      final copied = mockClipboard(tester);
+      mockApi.selectionText = 'from history';
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+
+      expect(copied, ['from history']);
+      expect(mockApi.sentInputs, isEmpty);
+    });
+
+    testWidgets('draws the selection Rust sends', (tester) async {
+      await pumpTerminal(tester);
+      expect(selection(tester).selectionStart, isNull);
+
+      final update = _fullUpdate(rows: 10, cols: 20, line: (i) => 'Line $i'.padRight(20));
+      mockApi.currentUpdate = TerminalUpdate(
+        rows: update.rows,
+        cols: update.cols,
+        full: true,
+        changedRows: update.changedRows,
+        cursorX: 0,
+        cursorY: 0,
+        cursorVisible: true,
+        isClosed: false,
+        selection: const TerminalSelection(startRow: 2, startCol: 1, endRow: 4, endCol: 3),
+      );
+      // Earlier tests may have stored an update for terminal 1.
+      mockApi.updates.remove(1);
+      final tabController = TabController(length: 1, vsync: const TestVSync());
+      addTearDown(tabController.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: TerminalView(
+              key: const ValueKey('with selection'),
+              terminalId: 1,
+              index: 0,
+              tabController: tabController,
+              settings: AppSettings(fontSize: 14.0, fontFamily: 'monospace'),
+            ),
+          ),
+        ),
+      );
+
+      expect(selection(tester).selectionStart, (col: 1, row: 2));
+      expect(selection(tester).selectionEnd, (col: 3, row: 4));
     });
   });
 }

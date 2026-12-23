@@ -151,6 +151,15 @@ pub fn send_key(id: u32, normal_seq: String, app_seq: String) {
     }
 }
 
+/// Sends arrow keys that scroll the alternate screen (less, man), keeping the selection.
+#[flutter_rust_bridge::frb(sync)]
+pub fn send_scroll_key(id: u32, normal_seq: String, app_seq: String) {
+    let lock = terminals().read();
+    if let Some(t) = lock.get(&id) {
+        t.send_scroll_key(&normal_seq, &app_seq);
+    }
+}
+
 #[flutter_rust_bridge::frb(sync)]
 pub fn paste_terminal(id: u32, input: String) {
     let lock = terminals().read();
@@ -164,12 +173,44 @@ pub fn init_app() {
     flutter_rust_bridge::setup_default_user_utils();
 }
 
+/// Scrolls the view; returns whether it moved (it does not at the top or bottom of the history).
 #[flutter_rust_bridge::frb(sync)]
-pub fn scroll_terminal(id: u32, lines: i32) {
+pub fn scroll_terminal(id: u32, lines: i32) -> bool {
+    let lock = terminals().read();
+    lock.get(&id).is_some_and(|t| t.scroll(lines))
+}
+
+/// Starts a selection at a cell of the view; `right_half` is the half of the cell pressed.
+#[flutter_rust_bridge::frb(sync)]
+pub fn start_terminal_selection(id: u32, row: u16, col: u16, right_half: bool) {
     let lock = terminals().read();
     if let Some(t) = lock.get(&id) {
-        t.scroll(lines);
+        t.start_selection(row, col, right_half);
     }
+}
+
+/// Moves the end of the selection to a cell of the view.
+#[flutter_rust_bridge::frb(sync)]
+pub fn update_terminal_selection(id: u32, row: u16, col: u16, right_half: bool) {
+    let lock = terminals().read();
+    if let Some(t) = lock.get(&id) {
+        t.update_selection(row, col, right_half);
+    }
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn clear_terminal_selection(id: u32) {
+    let lock = terminals().read();
+    if let Some(t) = lock.get(&id) {
+        t.clear_selection();
+    }
+}
+
+/// The selected text, including lines scrolled out of view.
+#[flutter_rust_bridge::frb(sync)]
+pub fn get_terminal_selection_text(id: u32) -> Option<String> {
+    let lock = terminals().read();
+    lock.get(&id).and_then(|t| t.selection_text())
 }
 
 #[flutter_rust_bridge::frb(sync)]

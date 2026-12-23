@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
@@ -39,15 +40,43 @@ class _TerminalViewState extends State<TerminalView>
   final FocusNode _focusNode = FocusNode();
 
   // ── TEXT SELECTION STATE ───────────────────────────────────────────────────
-  // Cell coordinates (col, row) for selection anchor and active end.
-  ({int col, int row})? _selectionStart;
-  ({int col, int row})? _selectionEnd;
+  // The selection lives in Rust (alacritty) in history lines, so it stays on
+  // its text when the view scrolls or new output arrives. Updates carry the
+  // part on screen for drawing.
   bool _isSelecting = false;
+  _CellPoint? _selectionEnd; // Last end sent to Rust.
+  Offset _selectionPosition = Offset.zero; // Where the dragging pointer is.
+
+  // Dragging a selection past the top or bottom edge scrolls the view, as in
+  // Alacritty: a tick every 15 ms, one more line per 20 px past a 5 px zone.
+  static const double _edgeScrollZone = 5;
+  static const double _edgeScrollStep = 20;
+  static const Duration _edgeScrollInterval = Duration(milliseconds: 15);
+  Timer? _edgeScrollTimer;
+  int _edgeScrollLines = 0;
+
+  /// Cell size and grid position from the last layout, for pointer handlers.
+  _GridMetrics _grid = const (
+    cellWidth: 1,
+    cellHeight: 1,
+    left: 0,
+    top: 0,
+    height: 0,
+  );
 
   // ── SCROLL STATE ───────────────────────────────────────────────────────────
   double _scrollRemainder = 0;
   int? _touchPointer;
   double _lastTouchY = 0;
+
+  // ── TOUCH GESTURE STATE ────────────────────────────────────────────────────
+  // A finger first moving sideways selects; first moving up or down scrolls.
+  Offset _touchStart = Offset.zero;
+  _TouchMode _touchMode = _TouchMode.undecided;
+
+  /// How far a finger moves before it counts as a scroll or a selection
+  /// (Alacritty's MAX_TAP_DISTANCE). Shorter touches are taps.
+  static const double _touchDecideDistance = 20;
 
   bool get _isActive => widget.tabController.index == widget.index;
 
@@ -108,6 +137,7 @@ class _TerminalViewState extends State<TerminalView>
     _focusNode.removeListener(_handleFocusChange);
     widget.tabController.removeListener(_handleTabChange);
     _subscription?.cancel();
+    _edgeScrollTimer?.cancel();
     _focusNode.dispose();
     super.dispose();
   }
@@ -189,7 +219,8 @@ class _TerminalViewState extends State<TerminalView>
         appCursorKeys[lines > 0
             ? LogicalKeyboardKey.arrowUp
             : LogicalKeyboardKey.arrowDown]!;
-    sendKey(
+    // Scroll keys keep the selection; only typed keys clear it.
+    sendScrollKey(
       id: widget.terminalId,
       normalSeq: key.normalSeq * lines.abs(),
       appSeq: key.appSeq * lines.abs(),
@@ -215,110 +246,160 @@ class _TerminalViewState extends State<TerminalView>
     return true;
   }
 
-  void _startTouchScroll(PointerDownEvent event) {
+  void _startTouch(PointerDownEvent event) {
     // Follow only the first finger so a second one cannot make the view jump.
     if (_touchPointer != null) return;
     _touchPointer = event.pointer;
+    _touchStart = event.localPosition;
+    _touchMode = _TouchMode.undecided;
     _lastTouchY = event.localPosition.dy;
     _scrollRemainder = 0;
 
     if (!_focusNode.hasFocus) {
       _focusNode.requestFocus();
     }
-    if (_selectionStart != null) {
-      setState(() {
-        _selectionStart = null;
-        _selectionEnd = null;
-      });
-    }
   }
 
-  void _updateTouchScroll(PointerMoveEvent event, double charHeight) {
+  /// Follows the finger. The first movement past [_touchDecideDistance]
+  /// decides the gesture until the finger lifts: sideways (checked first, as
+  /// in Alacritty) selects from where it touched, up or down scrolls.
+  void _updateTouch(PointerMoveEvent event, double charHeight) {
     if (event.pointer != _touchPointer) return;
-    _scrollBy(event.localPosition.dy - _lastTouchY, charHeight);
-    _lastTouchY = event.localPosition.dy;
+    final position = event.localPosition;
+
+    switch (_touchMode) {
+      case _TouchMode.undecided:
+        final delta = position - _touchStart;
+        if (delta.dx.abs() > _touchDecideDistance) {
+          _touchMode = _TouchMode.select;
+          _beginSelection(_touchStart, position);
+        } else if (delta.dy.abs() > _touchDecideDistance) {
+          _touchMode = _TouchMode.scroll;
+          // Count the distance from the touch, so the view does not jump.
+          _scrollBy(delta.dy, charHeight);
+          _lastTouchY = position.dy;
+        }
+      case _TouchMode.scroll:
+        _scrollBy(position.dy - _lastTouchY, charHeight);
+        _lastTouchY = position.dy;
+      case _TouchMode.select:
+        _extendSelection(position);
+    }
   }
 
-  void _endTouchScroll(PointerEvent event) {
-    if (event.pointer == _touchPointer) {
-      _touchPointer = null;
+  void _endTouch(PointerEvent event) {
+    if (event.pointer != _touchPointer) return;
+    _touchPointer = null;
+    if (_touchMode == _TouchMode.select) {
+      _finishSelection();
+    } else if (_touchMode == _TouchMode.undecided && event is PointerUpEvent) {
+      // A tap clears the selection, like a click.
+      clearTerminalSelection(id: widget.terminalId);
     }
+    _touchMode = _TouchMode.undecided;
+  }
+
+  // ── SELECTION ──────────────────────────────────────────────────────────────
+
+  /// Starts a selection at [start] and drags its end to [position].
+  void _beginSelection(Offset start, Offset position) {
+    _isSelecting = true;
+    final point = _cellAt(start);
+    startTerminalSelection(
+      id: widget.terminalId,
+      row: point.row,
+      col: point.col,
+      rightHalf: point.right,
+    );
+    _selectionEnd = point;
+    _extendSelection(position);
+  }
+
+  /// Follows the dragging pointer, scrolling when it is past an edge.
+  void _extendSelection(Offset position) {
+    _selectionPosition = position;
+    _updateEdgeScroll(position.dy);
+    _sendSelectionEnd();
+  }
+
+  /// Moves the selection end to the pointer. Only a new cell or cell half is
+  /// sent, unless [force] says the text under the pointer has moved.
+  void _sendSelectionEnd({bool force = false}) {
+    final point = _cellAt(_selectionPosition);
+    if (!force && point == _selectionEnd) return;
+    _selectionEnd = point;
+    updateTerminalSelection(
+      id: widget.terminalId,
+      row: point.row,
+      col: point.col,
+      rightHalf: point.right,
+    );
+  }
+
+  /// Ends a drag and copies the selected text. As in Alacritty, a selection
+  /// of blank cells stays highlighted but copies nothing, and an empty one
+  /// (a click) is simply not drawn.
+  void _finishSelection() {
+    _isSelecting = false;
+    _stopEdgeScroll();
+    final text = getTerminalSelectionText(id: widget.terminalId);
+    if (text != null && text.trim().isNotEmpty) {
+      Clipboard.setData(ClipboardData(text: text));
+    }
+  }
+
+  /// Alacritty's update_selection_scrolling: past the top or bottom of the
+  /// text, scroll one line per tick plus one per [_edgeScrollStep] pixels.
+  void _updateEdgeScroll(double y) {
+    final grid = _grid;
+    final top = math.max(_edgeScrollZone, grid.top);
+    final bottom = math.min(
+      grid.height - _edgeScrollZone,
+      grid.top + _screen.rows * grid.cellHeight,
+    );
+    final double distance;
+    if (y < top) {
+      distance = top - y + _edgeScrollStep;
+    } else if (y >= bottom) {
+      distance = bottom - y - _edgeScrollStep;
+    } else {
+      _stopEdgeScroll();
+      return;
+    }
+    _edgeScrollLines = (distance / _edgeScrollStep).truncate();
+    _edgeScrollTimer ??= Timer.periodic(_edgeScrollInterval, (_) {
+      // At the top or bottom of the history the view cannot move, and the
+      // text under the pointer stays the same.
+      if (scrollTerminal(id: widget.terminalId, lines: _edgeScrollLines)) {
+        _sendSelectionEnd(force: true);
+      }
+    });
+  }
+
+  void _stopEdgeScroll() {
+    _edgeScrollTimer?.cancel();
+    _edgeScrollTimer = null;
   }
 
   // ── SELECTION HELPERS ──────────────────────────────────────────────────────
 
-  /// Convert a pixel offset to a terminal cell coordinate.
-  ({int col, int row}) _pixelToCell(
-    Offset position,
-    double charWidth,
-    double charHeight, {
-    double padLeft = 0.0,
-    double padTop = 0.0,
-  }) {
-    final screen = _screen;
-    int col = ((position.dx - padLeft) / charWidth).floor();
-    int row = ((position.dy - padTop) / charHeight).floor();
-    if (!screen.isEmpty) {
-      col = col.clamp(0, screen.cols - 1);
-      row = row.clamp(0, screen.rows - 1);
-    } else {
-      col = col.clamp(0, 9999);
-      row = row.clamp(0, 9999);
-    }
-    return (col: col, row: row);
-  }
-
-  /// Extract the plain-text content of the current selection from [screen].
-  String _extractSelection(TerminalScreen screen) {
-    final start = _selectionStart;
-    final end = _selectionEnd;
-    if (start == null || end == null) return '';
-
-    // Normalise so startCell always comes before endCell in reading order.
-    final ({int col, int row}) a;
-    final ({int col, int row}) b;
-    if (start.row < end.row || (start.row == end.row && start.col <= end.col)) {
-      a = start;
-      b = end;
-    } else {
-      a = end;
-      b = start;
-    }
-
-    final buffer = StringBuffer();
-    for (int y = a.row; y <= b.row; y++) {
-      if (y >= screen.rows) break;
-      final line = screen.lines[y];
-      final chars = line?.text.characters.toList() ?? const <String>[];
-      final flags = line?.flags;
-
-      final startCol = (y == a.row) ? a.col.clamp(0, screen.cols - 1) : 0;
-      final endCol = (y == b.row)
-          ? b.col.clamp(0, screen.cols - 1)
-          : screen.cols - 1;
-
-      bool isWrapped = false;
-      if (y < b.row && flags != null && flags.isNotEmpty) {
-        isWrapped = (flags[flags.length - 1] & 128) != 0; // bit 7: WRAPLINE
-      }
-
-      for (int x = startCol; x <= endCol; x++) {
-        if (x < chars.length) {
-          final flag = flags != null && x < flags.length ? flags[x] : 0;
-          final isSpacer = (flag & 512) != 0; // bit 9: WIDE_CHAR_SPACER
-          if (!isSpacer) {
-            buffer.write(chars[x]);
-          }
-        }
-      }
-
-      if (y < b.row && !isWrapped) {
-        buffer.write('\n');
-      }
-    }
-
-    // Trim trailing spaces on each line, like a real terminal.
-    return buffer.toString().split('\n').map((l) => l.trimRight()).join('\n');
+  /// The cell under [position], clamped to the screen, and whether the
+  /// position is in its right half (past the grid counts as right, as in
+  /// Alacritty's cell_side).
+  _CellPoint _cellAt(Offset position) {
+    final grid = _grid;
+    final x = position.dx - grid.left;
+    final col = (x / grid.cellWidth).floor();
+    final row = ((position.dy - grid.top) / grid.cellHeight).floor();
+    final lastCol = math.max(_screen.cols - 1, 0);
+    final right =
+        col > lastCol ||
+        (col >= 0 && x - col * grid.cellWidth > grid.cellWidth / 2);
+    return (
+      col: col.clamp(0, lastCol),
+      row: row.clamp(0, math.max(_screen.rows - 1, 0)),
+      right: right,
+    );
   }
 
   @override
@@ -404,80 +485,55 @@ class _TerminalViewState extends State<TerminalView>
           colorPalette: activeTheme.palette,
         );
 
+        _grid = (
+          cellWidth: charWidth,
+          cellHeight: charHeight,
+          left: horizontalPadding,
+          top: verticalPadding,
+          height: availableHeight,
+        );
+
         return Listener(
           behavior: HitTestBehavior.opaque,
           // ── Mouse-wheel and touchpad scrolling ──────────────────────────────────────────────
           onPointerSignal: (pointerSignal) {
             if (pointerSignal is PointerScrollEvent) {
               _scrollBy(-pointerSignal.scrollDelta.dy, charHeight);
+              // The text under a dragging mouse moved, so follow it.
+              if (_isSelecting) _sendSelectionEnd(force: true);
             }
           },
           // ── Pointer down: track finger (touch) or start selection (mouse) ─────
           onPointerDown: (event) {
             if (event.kind == PointerDeviceKind.touch) {
-              _startTouchScroll(event);
+              _startTouch(event);
             } else if (event.buttons == kPrimaryMouseButton) {
               if (!_focusNode.hasFocus) {
                 _focusNode.requestFocus();
               }
-              final cell = _pixelToCell(
-                event.localPosition,
-                charWidth,
-                charHeight,
-                padLeft: horizontalPadding,
-                padTop: verticalPadding,
-              );
-              setState(() {
-                _isSelecting = true;
-                _selectionStart = cell;
-                _selectionEnd = cell;
-              });
+              _beginSelection(event.localPosition, event.localPosition);
             }
           },
           // ── Pointer move: scroll (touch) or extend selection (mouse) ──────────
           onPointerMove: (event) {
             if (event.kind == PointerDeviceKind.touch) {
-              _updateTouchScroll(event, charHeight);
+              _updateTouch(event, charHeight);
             } else if (_isSelecting && event.buttons == kPrimaryMouseButton) {
-              final cell = _pixelToCell(
-                event.localPosition,
-                charWidth,
-                charHeight,
-                padLeft: horizontalPadding,
-                padTop: verticalPadding,
-              );
-              setState(() {
-                _selectionEnd = cell;
-              });
+              _extendSelection(event.localPosition);
             }
           },
-          onPointerCancel: _endTouchScroll,
+          onPointerCancel: (event) {
+            if (event.kind == PointerDeviceKind.touch) {
+              _endTouch(event);
+            } else if (_isSelecting) {
+              _finishSelection();
+            }
+          },
           onPointerUp: (event) {
             if (event.kind == PointerDeviceKind.touch) {
-              _endTouchScroll(event);
+              _endTouch(event);
             } else if (_isSelecting) {
-              final isSingleTap =
-                  _selectionStart != null &&
-                  _selectionEnd != null &&
-                  _selectionStart!.col == _selectionEnd!.col &&
-                  _selectionStart!.row == _selectionEnd!.row;
-
-              setState(() {
-                _isSelecting = false;
-                if (isSingleTap) {
-                  _selectionStart = null;
-                  _selectionEnd = null;
-                }
-              });
-
-              if (!isSingleTap) {
-                if (!_screen.isEmpty) {
-                  final text = _extractSelection(_screen);
-                  if (text.trim().isNotEmpty) {
-                    Clipboard.setData(ClipboardData(text: text));
-                  }
-                }
-              }
+              _finishSelection();
             }
           },
           child: Shortcuts(
@@ -518,33 +574,14 @@ class _TerminalViewState extends State<TerminalView>
                     final isPaste =
                         (isCtrl && isShift && isKeyV) || (isMeta && isKeyV);
 
-                    final isModifier =
-                        key == LogicalKeyboardKey.controlLeft ||
-                        key == LogicalKeyboardKey.controlRight ||
-                        key == LogicalKeyboardKey.shiftLeft ||
-                        key == LogicalKeyboardKey.shiftRight ||
-                        key == LogicalKeyboardKey.altLeft ||
-                        key == LogicalKeyboardKey.altRight ||
-                        key == LogicalKeyboardKey.metaLeft ||
-                        key == LogicalKeyboardKey.metaRight;
-
-                    // Clear selection on any key except modifiers and Copy/Paste shortcuts
-                    if (!isCopy && !isPaste && !isModifier) {
-                      if (_selectionStart != null) {
-                        setState(() {
-                          _selectionStart = null;
-                          _selectionEnd = null;
-                        });
-                      }
-                    }
-
-                    // Copy selection to clipboard
+                    // Typed and pasted input clears the selection in Rust.
+                    // Copy selection to clipboard, including lines scrolled out of view.
                     if (isCopy) {
-                      if (!_screen.isEmpty) {
-                        final text = _extractSelection(_screen);
-                        if (text.trim().isNotEmpty) {
-                          Clipboard.setData(ClipboardData(text: text));
-                        }
+                      final text = getTerminalSelectionText(
+                        id: widget.terminalId,
+                      );
+                      if (text != null && text.trim().isNotEmpty) {
+                        Clipboard.setData(ClipboardData(text: text));
                       }
                       return KeyEventResult.handled;
                     }
@@ -561,7 +598,11 @@ class _TerminalViewState extends State<TerminalView>
                     }
 
                     // Shift+PageUp/PageDown/Home/End scroll the history on the normal screen.
-                    if (isShift && !isCtrl && !isAlt && !isMeta && _scrollByKey(key)) {
+                    if (isShift &&
+                        !isCtrl &&
+                        !isAlt &&
+                        !isMeta &&
+                        _scrollByKey(key)) {
                       return KeyEventResult.handled;
                     }
 
@@ -640,8 +681,8 @@ class _TerminalViewState extends State<TerminalView>
                           child: RepaintBoundary(
                             child: CustomPaint(
                               painter: TerminalSelectionPainter(
-                                selectionStart: _selectionStart,
-                                selectionEnd: _selectionEnd,
+                                selectionStart: _screen.selectionStart,
+                                selectionEnd: _screen.selectionEnd,
                                 rows: _screen.rows,
                                 cols: _screen.cols,
                                 cellWidth: charWidth,
@@ -683,6 +724,20 @@ class _TerminalViewState extends State<TerminalView>
     return Color(parsed);
   }
 }
+
+/// A cell, and whether a pointer is in its right half.
+typedef _CellPoint = ({int col, int row, bool right});
+
+typedef _GridMetrics = ({
+  double cellWidth,
+  double cellHeight,
+  double left,
+  double top,
+  double height,
+});
+
+/// What a finger on the terminal is doing, decided by its first movement.
+enum _TouchMode { undecided, scroll, select }
 
 class _TabIntent extends Intent {
   const _TabIntent();

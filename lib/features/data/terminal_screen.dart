@@ -12,6 +12,10 @@ class TerminalScreen {
   int cursorY = 0;
   bool cursorVisible = true;
 
+  /// The visible part of the selection, held in Rust; both cells included.
+  ({int col, int row})? selectionStart;
+  ({int col, int row})? selectionEnd;
+
   bool get isEmpty => rows == 0;
 
   void apply(TerminalUpdate update) {
@@ -28,5 +32,12 @@ class TerminalScreen {
     cursorX = update.cursorX;
     cursorY = update.cursorY;
     cursorVisible = update.cursorVisible;
+    final selection = update.selection;
+    selectionStart = selection == null
+        ? null
+        : (col: selection.startCol, row: selection.startRow);
+    selectionEnd = selection == null
+        ? null
+        : (col: selection.endCol, row: selection.endRow);
   }
 }

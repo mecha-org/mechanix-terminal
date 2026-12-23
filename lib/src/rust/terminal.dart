@@ -42,6 +42,35 @@ class TerminalRow {
           flags == other.flags;
 }
 
+/// A selection in screen rows and columns, start before end, both cells included.
+class TerminalSelection {
+  final int startRow;
+  final int startCol;
+  final int endRow;
+  final int endCol;
+
+  const TerminalSelection({
+    required this.startRow,
+    required this.startCol,
+    required this.endRow,
+    required this.endCol,
+  });
+
+  @override
+  int get hashCode =>
+      startRow.hashCode ^ startCol.hashCode ^ endRow.hashCode ^ endCol.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TerminalSelection &&
+          runtimeType == other.runtimeType &&
+          startRow == other.startRow &&
+          startCol == other.startCol &&
+          endRow == other.endRow &&
+          endCol == other.endCol;
+}
+
 /// Screen changes since the previous update for the same terminal.
 class TerminalUpdate {
   final int rows;
@@ -55,6 +84,9 @@ class TerminalUpdate {
   final bool cursorVisible;
   final bool isClosed;
 
+  /// The visible part of the selection, or `None` when nothing selected is on screen.
+  final TerminalSelection? selection;
+
   const TerminalUpdate({
     required this.rows,
     required this.cols,
@@ -64,6 +96,7 @@ class TerminalUpdate {
     required this.cursorY,
     required this.cursorVisible,
     required this.isClosed,
+    this.selection,
   });
 
   @override
@@ -75,7 +108,8 @@ class TerminalUpdate {
       cursorX.hashCode ^
       cursorY.hashCode ^
       cursorVisible.hashCode ^
-      isClosed.hashCode;
+      isClosed.hashCode ^
+      selection.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -89,5 +123,6 @@ class TerminalUpdate {
           cursorX == other.cursorX &&
           cursorY == other.cursorY &&
           cursorVisible == other.cursorVisible &&
-          isClosed == other.isClosed;
+          isClosed == other.isClosed &&
+          selection == other.selection;
 }
