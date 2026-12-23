@@ -1,4 +1,4 @@
-use crate::terminal::{FlutterTerminal, TerminalUpdate};
+use crate::terminal::{FlutterTerminal, MouseAction, MouseButton, TerminalUpdate};
 use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -149,6 +149,26 @@ pub fn send_key(id: u32, normal_seq: String, app_seq: String) {
     if let Some(t) = lock.get(&id) {
         t.send_key(&normal_seq, &app_seq);
     }
+}
+
+/// Sends a mouse event to the program if it asked for mouse input.
+/// Returns false when it did not, so the caller can select or scroll instead.
+#[flutter_rust_bridge::frb(sync)]
+pub fn send_mouse(
+    id: u32,
+    action: MouseAction,
+    button: MouseButton,
+    col: u16,
+    row: u16,
+    shift: bool,
+    alt: bool,
+    ctrl: bool,
+) -> bool {
+    let mods = (shift as u8) * 4 + (alt as u8) * 8 + (ctrl as u8) * 16;
+    let lock = terminals().read();
+    lock.get(&id)
+        .map(|t| t.send_mouse(action, button, col, row, mods))
+        .unwrap_or(false)
 }
 
 #[flutter_rust_bridge::frb(sync)]

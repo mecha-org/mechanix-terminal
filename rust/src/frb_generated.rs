@@ -37,7 +37,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.11.1";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1528845064;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 52484978;
 
 // Section: executor
 
@@ -507,6 +507,45 @@ fn wire__crate__api__simple__send_key_impl(
         },
     )
 }
+fn wire__crate__api__simple__send_mouse_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "send_mouse",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_id = <u32>::sse_decode(&mut deserializer);
+            let api_action = <crate::terminal::MouseAction>::sse_decode(&mut deserializer);
+            let api_button = <crate::terminal::MouseButton>::sse_decode(&mut deserializer);
+            let api_col = <u16>::sse_decode(&mut deserializer);
+            let api_row = <u16>::sse_decode(&mut deserializer);
+            let api_shift = <bool>::sse_decode(&mut deserializer);
+            let api_alt = <bool>::sse_decode(&mut deserializer);
+            let api_ctrl = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Result::<_, ()>::Ok(crate::api::simple::send_mouse(
+                    api_id, api_action, api_button, api_col, api_row, api_shift, api_alt, api_ctrl,
+                ))?;
+                Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__simple__set_active_terminal_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -625,6 +664,35 @@ impl SseDecode for Vec<crate::terminal::TerminalRow> {
             ans_.push(<crate::terminal::TerminalRow>::sse_decode(deserializer));
         }
         return ans_;
+    }
+}
+
+impl SseDecode for crate::terminal::MouseAction {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::terminal::MouseAction::Press,
+            1 => crate::terminal::MouseAction::Release,
+            2 => crate::terminal::MouseAction::Move,
+            _ => unreachable!("Invalid variant for MouseAction: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::terminal::MouseButton {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::terminal::MouseButton::Left,
+            1 => crate::terminal::MouseButton::Middle,
+            2 => crate::terminal::MouseButton::Right,
+            3 => crate::terminal::MouseButton::None,
+            4 => crate::terminal::MouseButton::WheelUp,
+            5 => crate::terminal::MouseButton::WheelDown,
+            _ => unreachable!("Invalid variant for MouseButton: {}", inner),
+        };
     }
 }
 
@@ -755,13 +823,55 @@ fn pde_ffi_dispatcher_sync_impl(
         12 => wire__crate__api__simple__scroll_terminal_impl(ptr, rust_vec_len, data_len),
         13 => wire__crate__api__simple__send_input_impl(ptr, rust_vec_len, data_len),
         14 => wire__crate__api__simple__send_key_impl(ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__simple__set_active_terminal_impl(ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__simple__send_mouse_impl(ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__simple__set_active_terminal_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
 
 // Section: rust2dart
 
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::terminal::MouseAction {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Press => 0.into_dart(),
+            Self::Release => 1.into_dart(),
+            Self::Move => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::terminal::MouseAction {}
+impl flutter_rust_bridge::IntoIntoDart<crate::terminal::MouseAction>
+    for crate::terminal::MouseAction
+{
+    fn into_into_dart(self) -> crate::terminal::MouseAction {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::terminal::MouseButton {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Left => 0.into_dart(),
+            Self::Middle => 1.into_dart(),
+            Self::Right => 2.into_dart(),
+            Self::None => 3.into_dart(),
+            Self::WheelUp => 4.into_dart(),
+            Self::WheelDown => 5.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::terminal::MouseButton {}
+impl flutter_rust_bridge::IntoIntoDart<crate::terminal::MouseButton>
+    for crate::terminal::MouseButton
+{
+    fn into_into_dart(self) -> crate::terminal::MouseButton {
+        self
+    }
+}
 // Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::terminal::TerminalRow {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
@@ -883,6 +993,43 @@ impl SseEncode for Vec<crate::terminal::TerminalRow> {
         for item in self {
             <crate::terminal::TerminalRow>::sse_encode(item, serializer);
         }
+    }
+}
+
+impl SseEncode for crate::terminal::MouseAction {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::terminal::MouseAction::Press => 0,
+                crate::terminal::MouseAction::Release => 1,
+                crate::terminal::MouseAction::Move => 2,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::terminal::MouseButton {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::terminal::MouseButton::Left => 0,
+                crate::terminal::MouseButton::Middle => 1,
+                crate::terminal::MouseButton::Right => 2,
+                crate::terminal::MouseButton::None => 3,
+                crate::terminal::MouseButton::WheelUp => 4,
+                crate::terminal::MouseButton::WheelDown => 5,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
     }
 }
 

@@ -6,6 +6,12 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+/// What a pointer did, for reporting to programs that turned on mouse support.
+enum MouseAction { press, release, move }
+
+/// The button involved in a mouse report. `None` is a move with no button held.
+enum MouseButton { left, middle, right, none, wheelUp, wheelDown }
+
 /// One visible screen row. `fg_colors`, `bg_colors` and `flags` hold one entry per column.
 class TerminalRow {
   final int index;

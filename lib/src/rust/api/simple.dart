@@ -55,6 +55,28 @@ void sendKey({
   appSeq: appSeq,
 );
 
+/// Sends a mouse event to the program if it asked for mouse input.
+/// Returns false when it did not, so the caller can select or scroll instead.
+bool sendMouse({
+  required int id,
+  required MouseAction action,
+  required MouseButton button,
+  required int col,
+  required int row,
+  required bool shift,
+  required bool alt,
+  required bool ctrl,
+}) => RustLib.instance.api.crateApiSimpleSendMouse(
+  id: id,
+  action: action,
+  button: button,
+  col: col,
+  row: row,
+  shift: shift,
+  alt: alt,
+  ctrl: ctrl,
+);
+
 void pasteTerminal({required int id, required String input}) =>
     RustLib.instance.api.crateApiSimplePasteTerminal(id: id, input: input);
 

@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.11.1';
 
   @override
-  int get rustContentHash => 1528845064;
+  int get rustContentHash => 52484978;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -119,6 +119,17 @@ abstract class RustLibApi extends BaseApi {
     required int id,
     required String normalSeq,
     required String appSeq,
+  });
+
+  bool crateApiSimpleSendMouse({
+    required int id,
+    required MouseAction action,
+    required MouseButton button,
+    required int col,
+    required int row,
+    required bool shift,
+    required bool alt,
+    required bool ctrl,
   });
 
   void crateApiSimpleSetActiveTerminal({required int id});
@@ -518,13 +529,54 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  bool crateApiSimpleSendMouse({
+    required int id,
+    required MouseAction action,
+    required MouseButton button,
+    required int col,
+    required int row,
+    required bool shift,
+    required bool alt,
+    required bool ctrl,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(id, serializer);
+          sse_encode_mouse_action(action, serializer);
+          sse_encode_mouse_button(button, serializer);
+          sse_encode_u_16(col, serializer);
+          sse_encode_u_16(row, serializer);
+          sse_encode_bool(shift, serializer);
+          sse_encode_bool(alt, serializer);
+          sse_encode_bool(ctrl, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleSendMouseConstMeta,
+        argValues: [id, action, button, col, row, shift, alt, ctrl],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleSendMouseConstMeta => const TaskConstMeta(
+    debugName: "send_mouse",
+    argNames: ["id", "action", "button", "col", "row", "shift", "alt", "ctrl"],
+  );
+
+  @override
   void crateApiSimpleSetActiveTerminal({required int id}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -598,6 +650,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<TerminalRow> dco_decode_list_terminal_row(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_terminal_row).toList();
+  }
+
+  @protected
+  MouseAction dco_decode_mouse_action(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return MouseAction.values[raw as int];
+  }
+
+  @protected
+  MouseButton dco_decode_mouse_button(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return MouseButton.values[raw as int];
   }
 
   @protected
@@ -742,6 +806,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       ans_.add(sse_decode_terminal_row(deserializer));
     }
     return ans_;
+  }
+
+  @protected
+  MouseAction sse_decode_mouse_action(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return MouseAction.values[inner];
+  }
+
+  @protected
+  MouseButton sse_decode_mouse_button(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return MouseButton.values[inner];
   }
 
   @protected
@@ -924,6 +1002,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     for (final item in self) {
       sse_encode_terminal_row(item, serializer);
     }
+  }
+
+  @protected
+  void sse_encode_mouse_action(MouseAction self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_mouse_button(MouseButton self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
   }
 
   @protected

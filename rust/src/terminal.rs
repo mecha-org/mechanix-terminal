@@ -24,6 +24,94 @@ pub struct TerminalRow {
     pub flags: Vec<u16>,
 }
 
+/// What a pointer did, for reporting to programs that turned on mouse support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseAction {
+    Press,
+    Release,
+    Move,
+}
+
+/// The button involved in a mouse report. `None` is a move with no button held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+    None,
+    WheelUp,
+    WheelDown,
+}
+
+/// Builds the escape sequence for a mouse event, or `None` when the program
+/// did not ask for this kind of event. Follows the xterm rules Alacritty uses.
+fn mouse_report(
+    mode: TermMode,
+    action: MouseAction,
+    button: MouseButton,
+    col: u16,
+    row: u16,
+    mods: u8,
+) -> Option<Vec<u8>> {
+    if !mode.intersects(TermMode::MOUSE_MODE) {
+        return None;
+    }
+
+    let is_wheel = matches!(button, MouseButton::WheelUp | MouseButton::WheelDown);
+    let base: u8 = match button {
+        MouseButton::Left => 0,
+        MouseButton::Middle => 1,
+        MouseButton::Right => 2,
+        MouseButton::None => 3,
+        MouseButton::WheelUp => 64,
+        MouseButton::WheelDown => 65,
+    };
+
+    let code = match action {
+        MouseAction::Press if button != MouseButton::None => base,
+        MouseAction::Release if button != MouseButton::None && !is_wheel => base,
+        MouseAction::Move if is_wheel => return None,
+        MouseAction::Move if button == MouseButton::None => {
+            if !mode.contains(TermMode::MOUSE_MOTION) {
+                return None;
+            }
+            base + 32
+        }
+        MouseAction::Move => {
+            if !mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) {
+                return None;
+            }
+            base + 32
+        }
+        _ => return None,
+    } + mods;
+
+    let (x, y) = (u32::from(col) + 1, u32::from(row) + 1);
+    let is_release = action == MouseAction::Release;
+
+    if mode.contains(TermMode::SGR_MOUSE) {
+        let end = if is_release { 'm' } else { 'M' };
+        return Some(format!("\x1b[<{code};{x};{y}{end}").into_bytes());
+    }
+
+    // The older formats cannot say which button was released.
+    let code = u32::from(if is_release { 3 + mods } else { code });
+    let mut out = b"\x1b[M".to_vec();
+    if mode.contains(TermMode::UTF8_MOUSE) {
+        for value in [code, x, y] {
+            // Two UTF-8 bytes reach up to 2047, so positions past 2015 are not sent.
+            let c = char::from_u32(32 + value).filter(|c| u32::from(*c) < 0x800)?;
+            out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+    } else {
+        for value in [code, x, y] {
+            // One byte reaches up to 255, so positions past 223 are not sent.
+            out.push(u8::try_from(32 + value).ok()?);
+        }
+    }
+    Some(out)
+}
+
 /// Screen changes since the previous update for the same terminal.
 pub struct TerminalUpdate {
     pub rows: u16,
@@ -422,9 +510,33 @@ impl FlutterTerminal {
     }
 
     pub fn write(&self, input: String) {
+        self.write_bytes(input.as_bytes());
+    }
+
+    fn write_bytes(&self, bytes: &[u8]) {
         if let Some(writer) = self.writer.write().as_mut() {
-            let _ = writer.0.write_all(input.as_bytes());
+            let _ = writer.0.write_all(bytes);
             let _ = writer.0.flush();
+        }
+    }
+
+    /// Sends a mouse event to the program. Returns false when the program
+    /// did not ask for it, so the caller can select or scroll instead.
+    pub fn send_mouse(
+        &self,
+        action: MouseAction,
+        button: MouseButton,
+        col: u16,
+        row: u16,
+        mods: u8,
+    ) -> bool {
+        let mode = *self.term.read().mode();
+        match mouse_report(mode, action, button, col, row, mods) {
+            Some(report) => {
+                self.write_bytes(&report);
+                true
+            }
+            None => false,
         }
     }
 
@@ -531,6 +643,171 @@ impl FlutterTerminal {
 mod tests {
     use super::*;
     use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
+
+    const CLICK: TermMode = TermMode::MOUSE_REPORT_CLICK;
+
+    fn report(
+        mode: TermMode,
+        action: MouseAction,
+        button: MouseButton,
+        col: u16,
+        row: u16,
+        mods: u8,
+    ) -> Option<String> {
+        mouse_report(mode, action, button, col, row, mods)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
+    #[test]
+    fn mouse_report_needs_mouse_mode() {
+        assert_eq!(
+            report(
+                TermMode::SGR_MOUSE,
+                MouseAction::Press,
+                MouseButton::Left,
+                0,
+                0,
+                0
+            ),
+            None
+        );
+        assert_eq!(
+            report(
+                TermMode::default(),
+                MouseAction::Press,
+                MouseButton::WheelUp,
+                0,
+                0,
+                0
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn mouse_report_sgr_press_release_and_modifiers() {
+        let mode = CLICK | TermMode::SGR_MOUSE;
+        assert_eq!(
+            report(mode, MouseAction::Press, MouseButton::Left, 4, 9, 0).as_deref(),
+            Some("\x1b[<0;5;10M")
+        );
+        assert_eq!(
+            report(mode, MouseAction::Release, MouseButton::Right, 4, 9, 0).as_deref(),
+            Some("\x1b[<2;5;10m")
+        );
+        assert_eq!(
+            report(mode, MouseAction::Press, MouseButton::Middle, 0, 0, 4 + 16).as_deref(),
+            Some("\x1b[<21;1;1M")
+        );
+        assert_eq!(
+            report(mode, MouseAction::Press, MouseButton::WheelUp, 0, 0, 0).as_deref(),
+            Some("\x1b[<64;1;1M")
+        );
+        assert_eq!(
+            report(mode, MouseAction::Press, MouseButton::WheelDown, 0, 0, 0).as_deref(),
+            Some("\x1b[<65;1;1M")
+        );
+        assert_eq!(
+            report(mode, MouseAction::Release, MouseButton::WheelUp, 0, 0, 0),
+            None
+        );
+        // Positions beyond the old 223 limit still work in SGR.
+        assert_eq!(
+            report(mode, MouseAction::Press, MouseButton::Left, 300, 0, 0).as_deref(),
+            Some("\x1b[<0;301;1M")
+        );
+    }
+
+    #[test]
+    fn mouse_report_moves_follow_the_requested_mode() {
+        let sgr = TermMode::SGR_MOUSE;
+        // Clicks only: no drags, no plain motion.
+        assert_eq!(
+            report(CLICK | sgr, MouseAction::Move, MouseButton::Left, 1, 1, 0),
+            None
+        );
+        assert_eq!(
+            report(CLICK | sgr, MouseAction::Move, MouseButton::None, 1, 1, 0),
+            None
+        );
+        // Drags: moves with a button, not without.
+        let drag = TermMode::MOUSE_DRAG | sgr;
+        assert_eq!(
+            report(drag, MouseAction::Move, MouseButton::Left, 1, 1, 0).as_deref(),
+            Some("\x1b[<32;2;2M")
+        );
+        assert_eq!(
+            report(drag, MouseAction::Move, MouseButton::None, 1, 1, 0),
+            None
+        );
+        // All motion: both.
+        let motion = TermMode::MOUSE_MOTION | sgr;
+        assert_eq!(
+            report(motion, MouseAction::Move, MouseButton::Right, 1, 1, 0).as_deref(),
+            Some("\x1b[<34;2;2M")
+        );
+        assert_eq!(
+            report(motion, MouseAction::Move, MouseButton::None, 1, 1, 0).as_deref(),
+            Some("\x1b[<35;2;2M")
+        );
+        assert_eq!(
+            report(motion, MouseAction::Press, MouseButton::None, 1, 1, 0),
+            None
+        );
+    }
+
+    #[test]
+    fn mouse_report_x10_format_and_limit() {
+        assert_eq!(
+            mouse_report(CLICK, MouseAction::Press, MouseButton::Left, 0, 1, 0),
+            Some(vec![0x1b, b'[', b'M', 32, 33, 34])
+        );
+        // X10 cannot say which button was released.
+        assert_eq!(
+            mouse_report(CLICK, MouseAction::Release, MouseButton::Right, 0, 0, 8),
+            Some(vec![0x1b, b'[', b'M', 32 + 3 + 8, 33, 33])
+        );
+        assert_eq!(
+            mouse_report(CLICK, MouseAction::Press, MouseButton::Left, 222, 0, 0).map(|b| b[4]),
+            Some(255)
+        );
+        assert_eq!(
+            mouse_report(CLICK, MouseAction::Press, MouseButton::Left, 223, 0, 0),
+            None
+        );
+    }
+
+    #[test]
+    fn mouse_report_utf8_format_and_limit() {
+        let mode = CLICK | TermMode::UTF8_MOUSE;
+        let mut expected = b"\x1b[M ".to_vec();
+        expected.extend("\u{14C}".as_bytes()); // 32 + 300
+        expected.push(33);
+        assert_eq!(
+            mouse_report(mode, MouseAction::Press, MouseButton::Left, 299, 0, 0),
+            Some(expected)
+        );
+        assert!(mouse_report(mode, MouseAction::Press, MouseButton::Left, 2014, 0, 0).is_some());
+        assert_eq!(
+            mouse_report(mode, MouseAction::Press, MouseButton::Left, 2015, 0, 0),
+            None
+        );
+    }
+
+    #[test]
+    fn send_mouse_follows_the_program_request() {
+        let term = FlutterTerminal::new(24, 80, None).expect("Terminal should create");
+        assert!(!term.send_mouse(MouseAction::Press, MouseButton::Left, 0, 0, 0));
+
+        // What htop, vim and tmux send to turn mouse support on, then off.
+        let mut parser: ansi::Processor<NoopTimeout> = ansi::Processor::new();
+        parser.advance(&mut *term.term.write(), b"\x1b[?1000h\x1b[?1006h");
+        assert!(term.send_mouse(MouseAction::Press, MouseButton::Left, 0, 0, 0));
+        assert!(!term.send_mouse(MouseAction::Move, MouseButton::Left, 1, 0, 0));
+
+        parser.advance(&mut *term.term.write(), b"\x1b[?1000l");
+        assert!(!term.send_mouse(MouseAction::Press, MouseButton::Left, 0, 0, 0));
+    }
 
     #[test]
     fn test_color_resolution_named() {
