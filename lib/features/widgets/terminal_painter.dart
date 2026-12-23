@@ -369,10 +369,12 @@ class TerminalRowPainter extends CustomPainter {
   }
 }
 
-/// Paints the selection highlight over the text rows.
 class TerminalSelectionPainter extends CustomPainter {
   final ({int col, int row})? selectionStart;
   final ({int col, int row})? selectionEnd;
+
+  final ({({int col, int row}) start, ({int col, int row}) end})? link;
+  final Color linkColor;
   final int rows;
   final int cols;
   final double cellWidth;
@@ -381,6 +383,8 @@ class TerminalSelectionPainter extends CustomPainter {
   TerminalSelectionPainter({
     required this.selectionStart,
     required this.selectionEnd,
+    this.link,
+    this.linkColor = const Color(0xFFFFFFFF),
     required this.rows,
     required this.cols,
     required this.cellWidth,
@@ -389,6 +393,25 @@ class TerminalSelectionPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final hovered = link;
+    if (hovered != null) {
+      final linkPaint = Paint()..color = linkColor;
+      for (int y = hovered.start.row; y <= hovered.end.row; y++) {
+        if (y < 0 || y >= rows) continue;
+        final startCol = y == hovered.start.row ? hovered.start.col : 0;
+        final endCol = y == hovered.end.row ? hovered.end.col : cols - 1;
+        canvas.drawRect(
+          Rect.fromLTWH(
+            startCol * cellWidth,
+            (y + 1) * cellHeight - 1,
+            (endCol - startCol + 1) * cellWidth,
+            1,
+          ),
+          linkPaint,
+        );
+      }
+    }
+
     final ss = selectionStart;
     final se = selectionEnd;
     if (ss == null || se == null) return;
@@ -425,6 +448,8 @@ class TerminalSelectionPainter extends CustomPainter {
   bool shouldRepaint(covariant TerminalSelectionPainter oldDelegate) {
     return oldDelegate.selectionStart != selectionStart ||
         oldDelegate.selectionEnd != selectionEnd ||
+        oldDelegate.link != link ||
+        oldDelegate.linkColor != linkColor ||
         oldDelegate.rows != rows ||
         oldDelegate.cols != cols ||
         oldDelegate.cellWidth != cellWidth ||
