@@ -55,6 +55,21 @@ void sendKey({
   appSeq: appSeq,
 );
 
+/// Searches the screen and history for plain text and jumps to the newest match.
+SearchResult searchTerminal({required int id, required String query}) =>
+    RustLib.instance.api.crateApiSimpleSearchTerminal(id: id, query: query);
+
+/// Moves to the previous (older) or next (newer) search match, wrapping around.
+SearchResult searchTerminalStep({required int id, required bool backward}) =>
+    RustLib.instance.api.crateApiSimpleSearchTerminalStep(
+      id: id,
+      backward: backward,
+    );
+
+/// Frees the saved search matches when the search bar closes.
+void clearTerminalSearch({required int id}) =>
+    RustLib.instance.api.crateApiSimpleClearTerminalSearch(id: id);
+
 void pasteTerminal({required int id, required String input}) =>
     RustLib.instance.api.crateApiSimplePasteTerminal(id: id, input: input);
 

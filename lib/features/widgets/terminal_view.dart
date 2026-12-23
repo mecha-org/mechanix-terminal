@@ -8,7 +8,10 @@ import 'package:mechanix_terminal/core/utils/constants.dart';
 import 'package:mechanix_terminal/features/data/settings.dart';
 import 'package:mechanix_terminal/features/data/terminal_screen.dart';
 import 'package:mechanix_terminal/features/widgets/terminal_painter.dart';
+import 'package:mechanix_terminal/features/widgets/terminal_search_bar.dart';
 import 'package:mechanix_terminal/src/rust/api/simple.dart';
+import 'package:mechanix_terminal/src/rust/terminal.dart'
+    show SearchResult, TerminalRow;
 
 class TerminalView extends StatefulWidget {
   final int terminalId;
@@ -38,11 +41,24 @@ class _TerminalViewState extends State<TerminalView>
   StreamSubscription? _subscription;
   final FocusNode _focusNode = FocusNode();
 
+  // ── SEARCH STATE ───────────────────────────────────────────────────────────
+  bool _searchOpen = false;
+  final TextEditingController _searchText = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
+  SearchResult? _searchResult;
+
   // ── TEXT SELECTION STATE ───────────────────────────────────────────────────
   // Cell coordinates (col, row) for selection anchor and active end.
   ({int col, int row})? _selectionStart;
   ({int col, int row})? _selectionEnd;
   bool _isSelecting = false;
+
+  // ── MULTI-TAP STATE ────────────────────────────────────────────────────────
+  int _tapCount = 0;
+  Timer? _tapTimer;
+  Offset? _lastTapPosition;
+  ({int col, int row})? _lastTapCell;
+  int? _tapPointer;
 
   bool get _isActive => widget.tabController.index == widget.index;
 
@@ -103,6 +119,9 @@ class _TerminalViewState extends State<TerminalView>
     _focusNode.removeListener(_handleFocusChange);
     widget.tabController.removeListener(_handleTabChange);
     _subscription?.cancel();
+    _tapTimer?.cancel();
+    _searchText.dispose();
+    _searchFocus.dispose();
     _focusNode.dispose();
     super.dispose();
   }
@@ -165,8 +184,217 @@ class _TerminalViewState extends State<TerminalView>
     }
   }
 
-
   // ── SELECTION HELPERS ──────────────────────────────────────────────────────
+
+  /// Characters that end a word on double-tap, as in Alacritty.
+  static const String _wordSeparators = ',│`|:"\' ()[]{}<>\t';
+
+  /// The character in each column of [line]. Rust leaves wide-character
+  /// spacers out of the row text, so a spacer column holds ''.
+  static List<String> _cellChars(TerminalRow? line, int cols) {
+    final cells = List<String>.filled(cols, ' ');
+    if (line == null) return cells;
+    final chars = line.text.characters.toList();
+    int charIdx = 0;
+    for (int x = 0; x < cols; x++) {
+      final isSpacer = x < line.flags.length && (line.flags[x] & 512) != 0;
+      if (isSpacer) {
+        cells[x] = '';
+      } else if (charIdx < chars.length) {
+        cells[x] = chars[charIdx++];
+      }
+    }
+    return cells;
+  }
+
+  /// Whether row [y] continues on the next row (bit 7 of its last cell: WRAPLINE).
+  bool _rowWraps(int y) {
+    final flags = _screen.lines[y]?.flags;
+    return flags != null && flags.isNotEmpty && (flags.last & 128) != 0;
+  }
+
+  /// A spacer belongs to the wide character before it, so it counts as a word.
+  static bool _isWordChar(String c) =>
+      c.isEmpty || !_wordSeparators.contains(c);
+
+  /// The word under [cell], following wrapped rows, or null on a space or separator.
+  ({({int col, int row}) start, ({int col, int row}) end})? _wordAt(
+    ({int col, int row}) cell,
+  ) {
+    final screen = _screen;
+    final rowCells = <int, List<String>>{};
+    String at(int col, int row) => rowCells.putIfAbsent(
+      row,
+      () => _cellChars(screen.lines[row], screen.cols),
+    )[col];
+
+    if (!_isWordChar(at(cell.col, cell.row))) return null;
+
+    var start = cell;
+    while (true) {
+      if (start.col > 0 && _isWordChar(at(start.col - 1, start.row))) {
+        start = (col: start.col - 1, row: start.row);
+      } else if (start.col == 0 &&
+          start.row > 0 &&
+          _rowWraps(start.row - 1) &&
+          _isWordChar(at(screen.cols - 1, start.row - 1))) {
+        start = (col: screen.cols - 1, row: start.row - 1);
+      } else {
+        break;
+      }
+    }
+
+    var end = cell;
+    while (true) {
+      if (end.col < screen.cols - 1 && _isWordChar(at(end.col + 1, end.row))) {
+        end = (col: end.col + 1, row: end.row);
+      } else if (end.col == screen.cols - 1 &&
+          end.row < screen.rows - 1 &&
+          _rowWraps(end.row) &&
+          _isWordChar(at(0, end.row + 1))) {
+        end = (col: 0, row: end.row + 1);
+      } else {
+        break;
+      }
+    }
+    return (start: start, end: end);
+  }
+
+  /// The whole line under [cell], including the rows it wraps across.
+  ({({int col, int row}) start, ({int col, int row}) end}) _lineAt(
+    ({int col, int row}) cell,
+  ) {
+    int top = cell.row;
+    while (top > 0 && _rowWraps(top - 1)) {
+      top--;
+    }
+    int bottom = cell.row;
+    while (bottom < _screen.rows - 1 && _rowWraps(bottom)) {
+      bottom++;
+    }
+    return (
+      start: (col: 0, row: top),
+      end: (col: _screen.cols - 1, row: bottom),
+    );
+  }
+
+  int _countTap(PointerDownEvent event, ({int col, int row}) cell) {
+    final last = _lastTapPosition;
+    final isNear = event.kind == PointerDeviceKind.touch
+        ? last != null &&
+              (event.localPosition - last).distance <= kDoubleTapSlop
+        : cell == _lastTapCell;
+    final isQuick = _tapTimer?.isActive ?? false;
+
+    _tapTimer?.cancel();
+    _lastTapPosition = event.localPosition;
+    _lastTapCell = cell;
+    return isNear && isQuick ? _tapCount % 3 + 1 : 1;
+  }
+
+  /// Copies the current selection to the clipboard, if it holds any text.
+  void _copySelection() {
+    if (_screen.isEmpty) return;
+    final text = _extractSelection(_screen);
+    if (text.trim().isNotEmpty) {
+      Clipboard.setData(ClipboardData(text: text));
+    }
+  }
+
+  // ── SEARCH HELPERS ─────────────────────────────────────────────────────────
+  void _openSearch() {
+    setState(() => _searchOpen = true);
+    _searchText.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: _searchText.text.length,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _searchOpen) _searchFocus.requestFocus();
+    });
+  }
+
+  void _runSearch(String query) {
+    if (query.isEmpty) {
+      clearTerminalSearch(id: widget.terminalId);
+      _showMatch(null);
+    } else {
+      _showMatch(searchTerminal(id: widget.terminalId, query: query));
+    }
+  }
+
+  /// Moves to the previous (older) or next (newer) match.
+  void _stepSearch({required bool backward}) {
+    if (!_searchOpen || _searchText.text.isEmpty) return;
+    _showMatch(searchTerminalStep(id: widget.terminalId, backward: backward));
+  }
+
+  /// Shows the match as the selection, so Ctrl+Shift+C copies it.
+  void _showMatch(SearchResult? result) {
+    final found = result != null && result.total > 0;
+    setState(() {
+      _searchResult = result;
+      _selectionStart = found
+          ? (col: result.startCol, row: result.startRow)
+          : null;
+      _selectionEnd = found ? (col: result.endCol, row: result.endRow) : null;
+    });
+  }
+
+  /// Closes the bar; the last match stays selected.
+  void _closeSearch() {
+    clearTerminalSearch(id: widget.terminalId);
+    setState(() {
+      _searchOpen = false;
+      _searchResult = null;
+    });
+    _focusNode.requestFocus();
+  }
+
+  /// Ctrl+Shift+F/G/H/J from the terminal or the bar; Enter, Shift+Enter and
+  /// Esc only while the bar has focus.
+  KeyEventResult _handleSearchKey(FocusNode node, KeyEvent event) {
+    final shortcut = searchShortcutFor(event);
+    if (shortcut != null) {
+      switch (shortcut) {
+        case SearchShortcut.open:
+          _openSearch();
+        case SearchShortcut.next:
+          _stepSearch(backward: false);
+        case SearchShortcut.previous:
+          _stepSearch(backward: true);
+        case SearchShortcut.clearHighlight:
+          setState(() {
+            _selectionStart = null;
+            _selectionEnd = null;
+          });
+      }
+      return KeyEventResult.handled;
+    }
+
+    if (!_searchFocus.hasFocus || event is KeyUpEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      // Enter goes to the next match, Shift+Enter to the previous one.
+      _stepSearch(backward: HardwareKeyboard.instance.isShiftPressed);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape) {
+      _closeSearch();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// Pastes the clipboard into the terminal (Ctrl+Shift+V and middle-click).
+  Future<void> _pasteClipboard() async {
+    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    if (mounted && text != null && text.isNotEmpty) {
+      pasteTerminal(id: widget.terminalId, input: text);
+    }
+  }
 
   /// Convert a pixel offset to a terminal cell coordinate.
   ({int col, int row}) _pixelToCell(
@@ -210,7 +438,7 @@ class _TerminalViewState extends State<TerminalView>
     for (int y = a.row; y <= b.row; y++) {
       if (y >= screen.rows) break;
       final line = screen.lines[y];
-      final chars = line?.text.characters.toList() ?? const <String>[];
+      final cells = _cellChars(line, screen.cols);
       final flags = line?.flags;
 
       final startCol = (y == a.row) ? a.col.clamp(0, screen.cols - 1) : 0;
@@ -224,13 +452,7 @@ class _TerminalViewState extends State<TerminalView>
       }
 
       for (int x = startCol; x <= endCol; x++) {
-        if (x < chars.length) {
-          final flag = flags != null && x < flags.length ? flags[x] : 0;
-          final isSpacer = (flag & 512) != 0; // bit 9: WIDE_CHAR_SPACER
-          if (!isSpacer) {
-            buffer.write(chars[x]);
-          }
-        }
+        buffer.write(cells[x]); // a wide-character spacer is ''
       }
 
       if (y < b.row && !isWrapped) {
@@ -269,7 +491,7 @@ class _TerminalViewState extends State<TerminalView>
     final double charWidth = charMeasure.maxIntrinsicWidth;
     final double charHeight = charMeasure.height;
 
-    return LayoutBuilder(
+    final terminal = LayoutBuilder(
       builder: (context, constraints) {
         final availableWidth = constraints.maxWidth;
         final availableHeight = constraints.maxHeight;
@@ -342,6 +564,17 @@ class _TerminalViewState extends State<TerminalView>
           },
           // ── Left-button down: start selection ─────────────────────────────────
           onPointerDown: (event) {
+            // Middle-click pastes, as in other Linux terminals. flutter-elinux
+            // has no primary selection, but every selection here is copied to
+            // the clipboard, so this pastes the last text selected.
+            if (event.kind == PointerDeviceKind.mouse &&
+                event.buttons == kMiddleMouseButton) {
+              if (!_focusNode.hasFocus) {
+                _focusNode.requestFocus();
+              }
+              _pasteClipboard();
+              return;
+            }
             final isPrimary =
                 event.buttons == kPrimaryMouseButton ||
                 event.kind == PointerDeviceKind.touch;
@@ -356,10 +589,19 @@ class _TerminalViewState extends State<TerminalView>
                 padLeft: horizontalPadding,
                 padTop: verticalPadding,
               );
+              _tapCount = _countTap(event, cell);
+              // Double-tap selects a word, triple-tap a line; a single tap
+              // starts a drag selection.
+              final range = switch (_tapCount) {
+                2 => _wordAt(cell),
+                3 => _lineAt(cell),
+                _ => (start: cell, end: cell),
+              };
+              _tapPointer = event.pointer;
               setState(() {
-                _isSelecting = true;
-                _selectionStart = cell;
-                _selectionEnd = cell;
+                _isSelecting = _tapCount == 1;
+                _selectionStart = range?.start;
+                _selectionEnd = range?.end;
               });
             }
           },
@@ -383,6 +625,17 @@ class _TerminalViewState extends State<TerminalView>
           },
           // ── Left-button up: finish & copy ─────────────────────────────────────
           onPointerUp: (event) {
+            if (event.pointer == _tapPointer) {
+              _tapPointer = null;
+              // The next press counts up only within the double-tap time.
+              _tapTimer = Timer(kDoubleTapTimeout, () {});
+              // A word or line from a double or triple tap stays selected,
+              // even when it is a single character.
+              if (_tapCount > 1) {
+                _copySelection();
+                return;
+              }
+            }
             if (_isSelecting) {
               final isSingleTap =
                   _selectionStart != null &&
@@ -399,12 +652,7 @@ class _TerminalViewState extends State<TerminalView>
               });
 
               if (!isSingleTap) {
-                if (!_screen.isEmpty) {
-                  final text = _extractSelection(_screen);
-                  if (text.trim().isNotEmpty) {
-                    Clipboard.setData(ClipboardData(text: text));
-                  }
-                }
+                _copySelection();
               }
             }
           },
@@ -425,6 +673,11 @@ class _TerminalViewState extends State<TerminalView>
                 focusNode: _focusNode,
                 autofocus: true,
                 onKeyEvent: (FocusNode node, KeyEvent event) {
+                  // App shortcuts (tabs, zoom) and search keys go up, not to the shell.
+                  if (appShortcutFor(event) != null ||
+                      searchShortcutFor(event) != null) {
+                    return KeyEventResult.ignored;
+                  }
                   final key = event.logicalKey;
                   if (event is KeyDownEvent || event is KeyRepeatEvent) {
                     final isAlt = HardwareKeyboard.instance.isAltPressed;
@@ -479,12 +732,7 @@ class _TerminalViewState extends State<TerminalView>
 
                     // Paste clipboard into terminal
                     if (isPaste) {
-                      Clipboard.getData(Clipboard.kTextPlain).then((data) {
-                        final text = data?.text;
-                        if (text != null && text.isNotEmpty) {
-                          pasteTerminal(id: widget.terminalId, input: text);
-                        }
-                      });
+                      _pasteClipboard();
                       return KeyEventResult.handled;
                     }
 
@@ -593,6 +841,33 @@ class _TerminalViewState extends State<TerminalView>
           ),
         );
       },
+    );
+
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: _handleSearchKey,
+      child: Column(
+        children: [
+          Expanded(child: terminal),
+          if (_searchOpen)
+            TerminalSearchBar(
+              controller: _searchText,
+              focusNode: _searchFocus,
+              result: _searchResult,
+              onChanged: _runSearch,
+              onPrevious: () => _stepSearch(backward: true),
+              onNext: () => _stepSearch(backward: false),
+              onClose: _closeSearch,
+              background:
+                  _parseHexColor(widget.settings.colorBackground) ??
+                  Theme.of(context).scaffoldBackgroundColor,
+              foreground:
+                  _parseHexColor(widget.settings.colorForeground) ??
+                  Colors.white,
+            ),
+        ],
+      ),
     );
   }
 

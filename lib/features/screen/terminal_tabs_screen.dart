@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:mechanix_terminal/core/utils/constants.dart';
 import 'package:mechanix_terminal/features/data/settings.dart';
 import 'package:mechanix_terminal/features/screen/settings_screen.dart';
 import 'package:mechanix_terminal/features/widgets/terminal_view.dart';
@@ -26,6 +27,11 @@ class _TerminalTabsState extends State<TerminalTabs>
   final List<int> _terminalIds = [];
   TabController? _tabController;
 
+  static const double _minFontSize = 8;
+  static const double _maxFontSize = 32;
+  double? _zoomedFontSize;
+  AppSettings? _zoomedSettings;
+
   @override
   void initState() {
     super.initState();
@@ -33,9 +39,84 @@ class _TerminalTabsState extends State<TerminalTabs>
   }
 
   @override
+  void didUpdateWidget(TerminalTabs oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // A new font size from Settings replaces the zoom; other changes keep it.
+    if (oldWidget.settings != widget.settings) {
+      final sizeChanged =
+          oldWidget.settings.fontSize != widget.settings.fontSize;
+      _setFontSize(sizeChanged ? null : _zoomedFontSize);
+    }
+  }
+
+  @override
   void dispose() {
     _tabController?.dispose();
     super.dispose();
+  }
+
+  /// The settings the terminals use: the saved ones, or a zoomed copy.
+  AppSettings get _viewSettings => _zoomedSettings ?? widget.settings;
+
+  /// Sets the temporary font size; null returns to the saved size.
+  void _setFontSize(double? size) {
+    final saved = widget.settings;
+    _zoomedFontSize = size;
+    _zoomedSettings = size == null || size == saved.fontSize
+        ? null
+        : AppSettings(
+            id: saved.id,
+            fontSize: size,
+            fontFamily: saved.fontFamily,
+            colorForeground: saved.colorForeground,
+            colorBackground: saved.colorBackground,
+            colorCursor: saved.colorCursor,
+            colorSelection: saved.colorSelection,
+          );
+  }
+
+  void _zoom(double step) {
+    final size = (_viewSettings.fontSize + step).clamp(
+      _minFontSize,
+      _maxFontSize,
+    );
+    setState(() => _setFontSize(size));
+  }
+
+  /// Moves to the next or previous tab, wrapping around at the ends.
+  void _switchTab(int step) {
+    final controller = _tabController;
+    if (controller == null || _terminalIds.length < 2) return;
+    controller.animateTo((controller.index + step) % _terminalIds.length);
+  }
+
+  /// Handles the keys [appShortcutFor] reserves; the terminal passes them up.
+  KeyEventResult _handleShortcut(FocusNode node, KeyEvent event) {
+    final shortcut = appShortcutFor(event);
+    if (shortcut == null) return KeyEventResult.ignored;
+    // Holding the key must not open or close a row of tabs.
+    final isRepeat = event is KeyRepeatEvent;
+
+    switch (shortcut) {
+      case AppShortcut.newTab:
+        if (!isRepeat) _addTab();
+      case AppShortcut.closeTab:
+        final controller = _tabController;
+        if (!isRepeat && controller != null) {
+          _removeTab(_terminalIds[controller.index]);
+        }
+      case AppShortcut.nextTab:
+        _switchTab(1);
+      case AppShortcut.previousTab:
+        _switchTab(-1);
+      case AppShortcut.zoomIn:
+        _zoom(1);
+      case AppShortcut.zoomOut:
+        _zoom(-1);
+      case AppShortcut.zoomReset:
+        setState(() => _setFontSize(null));
+    }
+    return KeyEventResult.handled;
   }
 
   /// Spawns a new terminal session in the Rust backend and activates a new tab.
@@ -62,8 +143,8 @@ class _TerminalTabsState extends State<TerminalTabs>
       final indexToRemove = _terminalIds.indexOf(id);
       if (indexToRemove == -1) return;
 
-      final activeId = _tabController != null &&
-              _tabController!.index < _terminalIds.length
+      final activeId =
+          _tabController != null && _tabController!.index < _terminalIds.length
           ? _terminalIds[_tabController!.index]
           : null;
 
@@ -116,87 +197,92 @@ class _TerminalTabsState extends State<TerminalTabs>
       }),
     );
 
-    return Scaffold(
-      appBar: AppBar(
-        toolbarHeight: 52,
-        titleSpacing: 0,
-        actionsPadding: const EdgeInsets.symmetric(horizontal: 8.0),
-        title: TabBar(
-          controller: _tabController,
-          isScrollable: true,
-          tabAlignment: TabAlignment.start,
-          labelPadding: const EdgeInsets.symmetric(horizontal: 8.0),
-          tabs: _terminalIds
-              .asMap()
-              .entries
-              .map(
-                (e) => Tab(
-                  key: ValueKey('tab_${e.value}'),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const SizedBox(width: 8),
-                      Text("Tab ${e.key + 1}"),
-                      IconButton(
-                        iconSize: 16,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(
-                          minWidth: 48,
-                          minHeight: 48,
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: _handleShortcut,
+      child: Scaffold(
+        appBar: AppBar(
+          toolbarHeight: 52,
+          titleSpacing: 0,
+          actionsPadding: const EdgeInsets.symmetric(horizontal: 8.0),
+          title: TabBar(
+            controller: _tabController,
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
+            labelPadding: const EdgeInsets.symmetric(horizontal: 8.0),
+            tabs: _terminalIds
+                .asMap()
+                .entries
+                .map(
+                  (e) => Tab(
+                    key: ValueKey('tab_${e.value}'),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const SizedBox(width: 8),
+                        Text("Tab ${e.key + 1}"),
+                        IconButton(
+                          iconSize: 16,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 48,
+                            minHeight: 48,
+                          ),
+                          icon: const Icon(Icons.close),
+                          onPressed: () => _removeTab(e.value),
+                          tooltip: 'Close Tab',
                         ),
-                        icon: const Icon(Icons.close),
-                        onPressed: () => _removeTab(e.value),
-                        tooltip: 'Close Tab',
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-              )
-              .toList(),
+                )
+                .toList(),
+          ),
+          actions: [
+            IconButton(
+              style: buttonStyle,
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              icon: const Icon(Icons.add),
+              onPressed: _addTab,
+              tooltip: 'Add Tab',
+            ),
+            IconButton(
+              style: buttonStyle,
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              icon: const Icon(Icons.settings),
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    fullscreenDialog: true,
+                    builder: (_) => TerminalSettingsPage(
+                      settings: widget.settings,
+                      onSettingsChanged: widget.onSettingsChanged,
+                    ),
+                  ),
+                );
+              },
+              tooltip: 'Settings',
+            ),
+          ],
         ),
-        actions: [
-          IconButton(
-            style: buttonStyle,
-            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            icon: const Icon(Icons.add),
-            onPressed: _addTab,
-            tooltip: 'Add Tab',
-          ),
-          IconButton(
-            style: buttonStyle,
-            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            icon: const Icon(Icons.settings),
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  fullscreenDialog: true,
-                  builder: (_) => TerminalSettingsPage(
-                    settings: widget.settings,
-                    onSettingsChanged: widget.onSettingsChanged,
-                  ),
-                ),
-              );
-            },
-            tooltip: 'Settings',
-          ),
-        ],
-      ),
 
-      body: TabBarView(
-        controller: _tabController,
-        physics: const NeverScrollableScrollPhysics(),
-        children: _terminalIds.asMap().entries.map((entry) {
-          return TerminalView(
-            key: ValueKey('term_${entry.value}'),
-            terminalId: entry.value,
-            settings: widget.settings,
-            tabController: _tabController!,
-            index: entry.key,
-            terminalStream: widget.terminalStream,
-            onClosed: () => _removeTab(entry.value),
-          );
-        }).toList(),
+        body: TabBarView(
+          controller: _tabController,
+          physics: const NeverScrollableScrollPhysics(),
+          children: _terminalIds.asMap().entries.map((entry) {
+            return TerminalView(
+              key: ValueKey('term_${entry.value}'),
+              terminalId: entry.value,
+              settings: _viewSettings,
+              tabController: _tabController!,
+              index: entry.key,
+              terminalStream: widget.terminalStream,
+              onClosed: () => _removeTab(entry.value),
+            );
+          }).toList(),
+        ),
       ),
     );
   }
