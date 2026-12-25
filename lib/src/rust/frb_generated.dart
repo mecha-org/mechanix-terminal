@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.11.1';
 
   @override
-  int get rustContentHash => 1528845064;
+  int get rustContentHash => -615294202;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -84,9 +84,13 @@ abstract class RustLibApi extends BaseApi {
     String? cwd,
   });
 
+  void crateApiSimpleClearTerminalSelection({required int id});
+
   Stream<int> crateApiSimpleCreateTerminalStream();
 
   String? crateApiSimpleGetTerminalCwd({required int id});
+
+  String? crateApiSimpleGetTerminalSelectionText({required int id});
 
   TerminalUpdate? crateApiSimpleGetTerminalUpdate({
     required int id,
@@ -111,7 +115,7 @@ abstract class RustLibApi extends BaseApi {
     required int cols,
   });
 
-  void crateApiSimpleScrollTerminal({required int id, required int lines});
+  bool crateApiSimpleScrollTerminal({required int id, required int lines});
 
   void crateApiSimpleSendInput({required int id, required String input});
 
@@ -121,7 +125,27 @@ abstract class RustLibApi extends BaseApi {
     required String appSeq,
   });
 
+  void crateApiSimpleSendScrollKey({
+    required int id,
+    required String normalSeq,
+    required String appSeq,
+  });
+
   void crateApiSimpleSetActiveTerminal({required int id});
+
+  void crateApiSimpleStartTerminalSelection({
+    required int id,
+    required int row,
+    required int col,
+    required bool rightHalf,
+  });
+
+  void crateApiSimpleUpdateTerminalSelection({
+    required int id,
+    required int row,
+    required int col,
+    required bool rightHalf,
+  });
 }
 
 class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
@@ -164,6 +188,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  void crateApiSimpleClearTerminalSelection({required int id}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(id, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 2)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleClearTerminalSelectionConstMeta,
+        argValues: [id],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleClearTerminalSelectionConstMeta =>
+      const TaskConstMeta(
+        debugName: "clear_terminal_selection",
+        argNames: ["id"],
+      );
+
+  @override
   Stream<int> crateApiSimpleCreateTerminalStream() {
     final sink = RustStreamSink<int>();
     unawaited(
@@ -175,7 +225,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 2,
+              funcId: 3,
               port: port_,
             );
           },
@@ -205,7 +255,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 3)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 4)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_String,
@@ -222,6 +272,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "get_terminal_cwd", argNames: ["id"]);
 
   @override
+  String? crateApiSimpleGetTerminalSelectionText({required int id}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(id, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 5)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleGetTerminalSelectionTextConstMeta,
+        argValues: [id],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleGetTerminalSelectionTextConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_terminal_selection_text",
+        argNames: ["id"],
+      );
+
+  @override
   TerminalUpdate? crateApiSimpleGetTerminalUpdate({
     required int id,
     required bool forceFull,
@@ -232,7 +308,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(id, serializer);
           sse_encode_bool(forceFull, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 4)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_box_autoadd_terminal_update,
@@ -260,7 +336,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 5,
+            funcId: 7,
             port: port_,
           );
         },
@@ -285,7 +361,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 8)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -311,7 +387,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 7)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 9)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -337,7 +413,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 8)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -361,7 +437,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(id, serializer);
           sse_encode_String(input, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 9)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -387,7 +463,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -416,7 +492,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_u_32(id, serializer);
           sse_encode_u_16(rows, serializer);
           sse_encode_u_16(cols, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -436,17 +512,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  void crateApiSimpleScrollTerminal({required int id, required int lines}) {
+  bool crateApiSimpleScrollTerminal({required int id, required int lines}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(id, serializer);
           sse_encode_i_32(lines, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
+          decodeSuccessData: sse_decode_bool,
           decodeErrorData: null,
         ),
         constMeta: kCrateApiSimpleScrollTerminalConstMeta,
@@ -470,7 +546,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(id, serializer);
           sse_encode_String(input, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -499,7 +575,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_u_32(id, serializer);
           sse_encode_String(normalSeq, serializer);
           sse_encode_String(appSeq, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -518,13 +594,45 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  void crateApiSimpleSendScrollKey({
+    required int id,
+    required String normalSeq,
+    required String appSeq,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(id, serializer);
+          sse_encode_String(normalSeq, serializer);
+          sse_encode_String(appSeq, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleSendScrollKeyConstMeta,
+        argValues: [id, normalSeq, appSeq],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleSendScrollKeyConstMeta =>
+      const TaskConstMeta(
+        debugName: "send_scroll_key",
+        argNames: ["id", "normalSeq", "appSeq"],
+      );
+
+  @override
   void crateApiSimpleSetActiveTerminal({required int id}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 18)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -539,6 +647,74 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiSimpleSetActiveTerminalConstMeta =>
       const TaskConstMeta(debugName: "set_active_terminal", argNames: ["id"]);
+
+  @override
+  void crateApiSimpleStartTerminalSelection({
+    required int id,
+    required int row,
+    required int col,
+    required bool rightHalf,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(id, serializer);
+          sse_encode_u_16(row, serializer);
+          sse_encode_u_16(col, serializer);
+          sse_encode_bool(rightHalf, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 19)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleStartTerminalSelectionConstMeta,
+        argValues: [id, row, col, rightHalf],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleStartTerminalSelectionConstMeta =>
+      const TaskConstMeta(
+        debugName: "start_terminal_selection",
+        argNames: ["id", "row", "col", "rightHalf"],
+      );
+
+  @override
+  void crateApiSimpleUpdateTerminalSelection({
+    required int id,
+    required int row,
+    required int col,
+    required bool rightHalf,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(id, serializer);
+          sse_encode_u_16(row, serializer);
+          sse_encode_u_16(col, serializer);
+          sse_encode_bool(rightHalf, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 20)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleUpdateTerminalSelectionConstMeta,
+        argValues: [id, row, col, rightHalf],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleUpdateTerminalSelectionConstMeta =>
+      const TaskConstMeta(
+        debugName: "update_terminal_selection",
+        argNames: ["id", "row", "col", "rightHalf"],
+      );
 
   @protected
   AnyhowException dco_decode_AnyhowException(dynamic raw) {
@@ -562,6 +738,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   bool dco_decode_bool(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as bool;
+  }
+
+  @protected
+  TerminalSelection dco_decode_box_autoadd_terminal_selection(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_terminal_selection(raw);
   }
 
   @protected
@@ -607,6 +789,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TerminalSelection? dco_decode_opt_box_autoadd_terminal_selection(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_terminal_selection(raw);
+  }
+
+  @protected
   TerminalUpdate? dco_decode_opt_box_autoadd_terminal_update(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_terminal_update(raw);
@@ -628,11 +818,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TerminalSelection dco_decode_terminal_selection(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return TerminalSelection(
+      startRow: dco_decode_u_16(arr[0]),
+      startCol: dco_decode_u_16(arr[1]),
+      endRow: dco_decode_u_16(arr[2]),
+      endCol: dco_decode_u_16(arr[3]),
+    );
+  }
+
+  @protected
   TerminalUpdate dco_decode_terminal_update(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
     return TerminalUpdate(
       rows: dco_decode_u_16(arr[0]),
       cols: dco_decode_u_16(arr[1]),
@@ -642,6 +846,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       cursorY: dco_decode_u_16(arr[5]),
       cursorVisible: dco_decode_bool(arr[6]),
       isClosed: dco_decode_bool(arr[7]),
+      selection: dco_decode_opt_box_autoadd_terminal_selection(arr[8]),
     );
   }
 
@@ -695,6 +900,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   bool sse_decode_bool(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getUint8() != 0;
+  }
+
+  @protected
+  TerminalSelection sse_decode_box_autoadd_terminal_selection(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_terminal_selection(deserializer));
   }
 
   @protected
@@ -756,6 +969,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TerminalSelection? sse_decode_opt_box_autoadd_terminal_selection(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_terminal_selection(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   TerminalUpdate? sse_decode_opt_box_autoadd_terminal_update(
     SseDeserializer deserializer,
   ) {
@@ -786,6 +1012,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TerminalSelection sse_decode_terminal_selection(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_startRow = sse_decode_u_16(deserializer);
+    var var_startCol = sse_decode_u_16(deserializer);
+    var var_endRow = sse_decode_u_16(deserializer);
+    var var_endCol = sse_decode_u_16(deserializer);
+    return TerminalSelection(
+      startRow: var_startRow,
+      startCol: var_startCol,
+      endRow: var_endRow,
+      endCol: var_endCol,
+    );
+  }
+
+  @protected
   TerminalUpdate sse_decode_terminal_update(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_rows = sse_decode_u_16(deserializer);
@@ -796,6 +1039,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_cursorY = sse_decode_u_16(deserializer);
     var var_cursorVisible = sse_decode_bool(deserializer);
     var var_isClosed = sse_decode_bool(deserializer);
+    var var_selection = sse_decode_opt_box_autoadd_terminal_selection(
+      deserializer,
+    );
     return TerminalUpdate(
       rows: var_rows,
       cols: var_cols,
@@ -805,6 +1051,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       cursorY: var_cursorY,
       cursorVisible: var_cursorVisible,
       isClosed: var_isClosed,
+      selection: var_selection,
     );
   }
 
@@ -867,6 +1114,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_bool(bool self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putUint8(self ? 1 : 0);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_terminal_selection(
+    TerminalSelection self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_terminal_selection(self, serializer);
   }
 
   @protected
@@ -937,6 +1193,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_terminal_selection(
+    TerminalSelection? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_terminal_selection(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_terminal_update(
     TerminalUpdate? self,
     SseSerializer serializer,
@@ -960,6 +1229,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_terminal_selection(
+    TerminalSelection self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_16(self.startRow, serializer);
+    sse_encode_u_16(self.startCol, serializer);
+    sse_encode_u_16(self.endRow, serializer);
+    sse_encode_u_16(self.endCol, serializer);
+  }
+
+  @protected
   void sse_encode_terminal_update(
     TerminalUpdate self,
     SseSerializer serializer,
@@ -973,6 +1254,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_16(self.cursorY, serializer);
     sse_encode_bool(self.cursorVisible, serializer);
     sse_encode_bool(self.isClosed, serializer);
+    sse_encode_opt_box_autoadd_terminal_selection(self.selection, serializer);
   }
 
   @protected

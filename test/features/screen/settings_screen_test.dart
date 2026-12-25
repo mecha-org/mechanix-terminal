@@ -55,5 +55,79 @@ void main() {
       expect(updatedSettings!.fontFamily, 'monospace');
       expect(updatedSettings!.colorForeground, '#cdd6f4'); // parsed format
     });
+
+    test('parseMonospaceFontFamilies parses aliases, deduplicates, and sorts', () {
+      const output = '''
+Liberation Mono
+JetBrainsMono Nerd Font,JetBrainsMono NF
+adwaita mono
+Liberation Mono
+
+''';
+      final families = parseMonospaceFontFamilies(
+        output,
+        currentFontFamily: 'Custom Mono',
+      );
+      expect(families, [
+        'monospace',
+        'adwaita mono',
+        'JetBrainsMono Nerd Font',
+        'Liberation Mono',
+        'Custom Mono',
+      ]);
+    });
+
+    test('parseMonospaceFontFamilies falls back when output is empty', () {
+      final families = parseMonospaceFontFamilies(
+        '   \n',
+        currentFontFamily: 'JetBrains Mono',
+      );
+      expect(families, ['monospace', 'JetBrains Mono']);
+    });
+
+    testWidgets('Font picker does not include Cantarell and updates font family', (
+      WidgetTester tester,
+    ) async {
+      final settings = AppSettings(
+        id: 1,
+        fontSize: 14.0,
+        fontFamily: 'JetBrains Mono',
+        colorForeground: '#CDD6F4',
+        colorBackground: '#1E1E2E',
+        colorCursor: '#F5C2E7',
+        colorSelection: '#45475A',
+      );
+
+      AppSettings? updatedSettings;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: ThemeData(useMaterial3: false),
+          home: TerminalSettingsPage(
+            settings: settings,
+            onSettingsChanged: (s) {
+              updatedSettings = s;
+            },
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Font'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Cantarell'), findsNothing);
+      expect(find.text('monospace'), findsOneWidget);
+
+      await tester.tap(find.text('monospace'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+
+      expect(updatedSettings, isNotNull);
+      expect(updatedSettings!.fontFamily, 'monospace');
+    });
   });
 }

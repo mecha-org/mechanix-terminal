@@ -55,11 +55,56 @@ void sendKey({
   appSeq: appSeq,
 );
 
+/// Sends arrow keys that scroll the alternate screen (less, man), keeping the selection.
+void sendScrollKey({
+  required int id,
+  required String normalSeq,
+  required String appSeq,
+}) => RustLib.instance.api.crateApiSimpleSendScrollKey(
+  id: id,
+  normalSeq: normalSeq,
+  appSeq: appSeq,
+);
+
 void pasteTerminal({required int id, required String input}) =>
     RustLib.instance.api.crateApiSimplePasteTerminal(id: id, input: input);
 
-void scrollTerminal({required int id, required int lines}) =>
+/// Scrolls the view; returns whether it moved (it does not at the top or bottom of the history).
+bool scrollTerminal({required int id, required int lines}) =>
     RustLib.instance.api.crateApiSimpleScrollTerminal(id: id, lines: lines);
+
+/// Starts a selection at a cell of the view; `right_half` is the half of the cell pressed.
+void startTerminalSelection({
+  required int id,
+  required int row,
+  required int col,
+  required bool rightHalf,
+}) => RustLib.instance.api.crateApiSimpleStartTerminalSelection(
+  id: id,
+  row: row,
+  col: col,
+  rightHalf: rightHalf,
+);
+
+/// Moves the end of the selection to a cell of the view.
+void updateTerminalSelection({
+  required int id,
+  required int row,
+  required int col,
+  required bool rightHalf,
+}) => RustLib.instance.api.crateApiSimpleUpdateTerminalSelection(
+  id: id,
+  row: row,
+  col: col,
+  rightHalf: rightHalf,
+);
+
+void clearTerminalSelection({required int id}) =>
+    RustLib.instance.api.crateApiSimpleClearTerminalSelection(id: id);
+
+/// The selected text, including lines scrolled out of view.
+String? getTerminalSelectionText({required int id}) =>
+    RustLib.instance.api.crateApiSimpleGetTerminalSelectionText(id: id);
 
 void resizeTerminal({required int id, required int rows, required int cols}) =>
     RustLib.instance.api.crateApiSimpleResizeTerminal(

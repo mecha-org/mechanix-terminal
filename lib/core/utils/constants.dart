@@ -20,7 +20,7 @@ class TermTheme {
   );
 }
 
-final fontFamilies = ['JetBrains mono', 'Cantarell'];
+final fontFamilies = ['monospace', 'JetBrains Mono'];
 
 final terminalThemes = [
   TermTheme(

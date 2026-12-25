@@ -15,7 +15,7 @@ class AppSettings {
   AppSettings({
     this.id = 0,
     this.fontSize = 14.0,
-    this.fontFamily = 'JetBrains Mono',
+    this.fontFamily = 'monospace',
     this.colorForeground = '#FFFFFF',
     this.colorBackground = '#000000',
     this.colorCursor = '#FFFFFF',

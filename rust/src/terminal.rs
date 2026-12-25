@@ -1,11 +1,12 @@
 use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::grid::{Dimensions, GridCell};
-use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermDamage, TermMode};
 use alacritty_terminal::vte::ansi;
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 // use std::collections::hash_map::DefaultHasher;
 // use std::hash::{Hash, Hasher};
@@ -35,6 +36,17 @@ pub struct TerminalUpdate {
     pub cursor_y: u16,
     pub cursor_visible: bool,
     pub is_closed: bool,
+    /// The visible part of the selection, or `None` when nothing selected is on screen.
+    pub selection: Option<TerminalSelection>,
+}
+
+/// A selection in screen rows and columns, start before end, both cells included.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TerminalSelection {
+    pub start_row: u16,
+    pub start_col: u16,
+    pub end_row: u16,
+    pub end_col: u16,
 }
 
 /// What the Dart side currently holds, so updates only carry rows that actually changed.
@@ -44,6 +56,7 @@ struct SentState {
     rows: usize,
     // row_hashes: Vec<u64>,
     cursor: Option<(u16, u16, bool)>,
+    selection: Option<TerminalSelection>,
 }
 
 pub struct TerminalCell {
@@ -268,6 +281,55 @@ fn build_row(term: &Term<VoidListener>, y: usize, cols: usize) -> TerminalRow {
 //     hasher.finish()
 // }
 
+/// The screen point for row `row` and column `col` of the view, which may be scrolled back.
+fn grid_point<T>(term: &Term<T>, row: u16, col: u16) -> Point {
+    let row = (row as usize).min(term.screen_lines().saturating_sub(1));
+    let col = (col as usize).min(term.columns().saturating_sub(1));
+    Point::new(
+        Line(row as i32 - term.grid().display_offset() as i32),
+        Column(col),
+    )
+}
+
+fn side(right_half: bool) -> Side {
+    if right_half {
+        Side::Right
+    } else {
+        Side::Left
+    }
+}
+
+/// The part of the selection on screen. alacritty keeps the selection in history lines, so it
+/// stays on its text when the view scrolls or new output arrives.
+fn visible_selection<T>(term: &Term<T>) -> Option<TerminalSelection> {
+    let range = term.selection.as_ref()?.to_range(term)?;
+    let offset = term.grid().display_offset() as i32;
+    let rows = term.screen_lines() as i32;
+    let start_row = range.start.line.0 + offset;
+    let end_row = range.end.line.0 + offset;
+    if end_row < 0 || start_row >= rows {
+        return None;
+    }
+
+    // Rows above or below the screen are cut off at its edges.
+    let (start_row, start_col) = if start_row < 0 {
+        (0, 0)
+    } else {
+        (start_row, range.start.column.0)
+    };
+    let (end_row, end_col) = if end_row >= rows {
+        (rows - 1, term.columns().saturating_sub(1))
+    } else {
+        (end_row, range.end.column.0)
+    };
+    Some(TerminalSelection {
+        start_row: start_row as u16,
+        start_col: start_col as u16,
+        end_row: end_row as u16,
+        end_col: end_col as u16,
+    })
+}
+
 /// Drains alacritty's damage and returns the damaged rows.
 ///
 /// Damage over-reports: alacritty always damages the cursor cells, so the cursor rows are
@@ -330,7 +392,11 @@ fn build_update(
     let cursor_changed = sent.cursor != cursor;
     sent.cursor = cursor;
 
-    if !full && !is_closed && !cursor_changed && changed_rows.is_empty() {
+    let selection = visible_selection(term);
+    let selection_changed = sent.selection != selection;
+    sent.selection = selection;
+
+    if !full && !is_closed && !cursor_changed && !selection_changed && changed_rows.is_empty() {
         return None;
     }
 
@@ -343,6 +409,7 @@ fn build_update(
         cursor_y,
         cursor_visible,
         is_closed,
+        selection,
     })
 }
 
@@ -371,6 +438,14 @@ impl FlutterTerminal {
         let mut cmd = CommandBuilder::new(&shell);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        // git and systemd start less with the X option, which turns off the alternate screen
+        // that wheel and touch scrolling rely on. Use their defaults without X unless the user
+        // has set their own.
+        for (name, options) in [("LESS", "FR"), ("SYSTEMD_LESS", "FRSMK")] {
+            if std::env::var_os(name).is_none() {
+                cmd.env(name, options);
+            }
+        }
         if let Some(dir) = cwd {
             cmd.cwd(dir);
         }
@@ -421,7 +496,20 @@ impl FlutterTerminal {
         })
     }
 
+    /// Typing or pasting clears the selection and jumps back to the bottom, as in Alacritty.
+    fn start_input(&self) {
+        let term = self.term.upgradable_read();
+        if term.selection.is_none() && term.grid().display_offset() == 0 {
+            return;
+        }
+        let mut term = RwLockUpgradableReadGuard::upgrade(term);
+        term.selection = None;
+        term.scroll_display(Scroll::Bottom);
+        self.dirty.store(true, Ordering::SeqCst);
+    }
+
     pub fn write(&self, input: String) {
+        self.start_input();
         if let Some(writer) = self.writer.write().as_mut() {
             let _ = writer.0.write_all(input.as_bytes());
             let _ = writer.0.flush();
@@ -429,6 +517,7 @@ impl FlutterTerminal {
     }
 
     pub fn paste(&self, mut input: String) {
+        self.start_input();
         let is_bracketed = {
             let term = self.term.read();
             term.mode()
@@ -481,13 +570,28 @@ impl FlutterTerminal {
         build_update(&mut term, &mut sent, force_full, is_closed)
     }
 
-    pub fn scroll(&self, lines: i32) {
+    pub fn scroll(&self, lines: i32) -> bool {
         let mut term = self.term.write();
+        let old_offset = term.grid().display_offset();
         term.scroll_display(Scroll::Delta(lines));
-        self.dirty.store(true, Ordering::SeqCst);
+        let moved = term.grid().display_offset() != old_offset;
+        if moved {
+            self.dirty.store(true, Ordering::SeqCst);
+        }
+        moved
     }
 
+    /// Sends a pressed key; like typing, it clears the selection and jumps to the bottom.
     pub fn send_key(&self, normal_seq: &str, app_seq: &str) {
+        self.start_input();
+        self.write_key(normal_seq, app_seq);
+    }
+
+    pub fn send_scroll_key(&self, normal_seq: &str, app_seq: &str) {
+        self.write_key(normal_seq, app_seq);
+    }
+
+    fn write_key(&self, normal_seq: &str, app_seq: &str) {
         let is_app_mode = {
             let term = self.term.read();
             let mode = term.mode();
@@ -503,6 +607,42 @@ impl FlutterTerminal {
             let _ = writer.0.write_all(seq.as_bytes());
             let _ = writer.0.flush();
         }
+    }
+
+    /// Starts a selection at a view cell; `right_half` says which half of the cell was pressed.
+    pub fn start_selection(&self, row: u16, col: u16, right_half: bool) {
+        let mut term = self.term.write();
+        let point = grid_point(&term, row, col);
+        term.selection = Some(Selection::new(
+            SelectionType::Simple,
+            point,
+            side(right_half),
+        ));
+        self.dirty.store(true, Ordering::SeqCst);
+    }
+
+    /// Moves the end of the selection to a view cell.
+    pub fn update_selection(&self, row: u16, col: u16, right_half: bool) {
+        let mut term = self.term.write();
+        let point = grid_point(&term, row, col);
+        if let Some(selection) = term.selection.as_mut() {
+            selection.update(point, side(right_half));
+            self.dirty.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub fn clear_selection(&self) {
+        if self.term.write().selection.take().is_some() {
+            self.dirty.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The selected text, including lines scrolled out of view, or `None` if nothing is selected.
+    pub fn selection_text(&self) -> Option<String> {
+        self.term
+            .read()
+            .selection_to_string()
+            .filter(|text| !text.is_empty())
     }
 
     pub fn is_app_cursor(&self) -> bool {
@@ -602,7 +742,11 @@ mod tests {
     }
 
     fn test_term(rows: usize, cols: usize) -> Term<VoidListener> {
-        Term::new(Config::default(), &SimpleDimensions { cols, rows }, VoidListener)
+        Term::new(
+            Config::default(),
+            &SimpleDimensions { cols, rows },
+            VoidListener,
+        )
     }
 
     fn indices(update: &TerminalUpdate) -> Vec<u16> {
@@ -667,7 +811,10 @@ mod tests {
         let mut sent = SentState::default();
         build_update(&mut term, &mut sent, false, false);
 
-        term.resize(SimpleDimensions { cols: 100, rows: 30 });
+        term.resize(SimpleDimensions {
+            cols: 100,
+            rows: 30,
+        });
         let update = build_update(&mut term, &mut sent, false, false).expect("Resized");
         assert!(update.full);
         assert_eq!((update.rows, update.cols), (30, 100));
@@ -723,6 +870,174 @@ mod tests {
             processor.advance(&mut *term_lock, b"\x1b[?1l");
         }
         assert!(!term.is_app_cursor());
+    }
+
+    fn feed<T: alacritty_terminal::event::EventListener>(term: &mut Term<T>, bytes: &[u8]) {
+        ansi::Processor::<NoopTimeout>::new().advance(term, bytes);
+    }
+
+    /// A 5x10 terminal whose history holds lines L00 to L19; the screen shows L15 to L19.
+    fn term_with_history() -> Term<VoidListener> {
+        let mut term = test_term(5, 10);
+        let lines: Vec<String> = (0..20).map(|i| format!("L{i:02}")).collect();
+        feed(&mut term, lines.join("\r\n").as_bytes());
+        term
+    }
+
+    fn select<T>(term: &mut Term<T>, start: (u16, u16), end: (u16, u16)) {
+        let point = grid_point(term, start.0, start.1);
+        let mut selection = Selection::new(SelectionType::Simple, point, Side::Left);
+        selection.update(grid_point(term, end.0, end.1), Side::Right);
+        term.selection = Some(selection);
+    }
+
+    fn rows_of(selection: Option<TerminalSelection>) -> Option<(u16, u16, u16, u16)> {
+        selection.map(|s| (s.start_row, s.start_col, s.end_row, s.end_col))
+    }
+
+    #[test]
+    fn test_grid_point_counts_scrolled_back_rows_and_clamps() {
+        let mut term = term_with_history();
+        term.scroll_display(Scroll::Delta(3));
+        assert_eq!(grid_point(&term, 0, 2), Point::new(Line(-3), Column(2)));
+        assert_eq!(grid_point(&term, 9, 50), Point::new(Line(1), Column(9)));
+    }
+
+    #[test]
+    fn test_selection_stays_on_its_text_when_the_view_scrolls() {
+        let mut term = term_with_history();
+        select(&mut term, (1, 0), (1, 2));
+        assert_eq!(rows_of(visible_selection(&term)), Some((1, 0, 1, 2)));
+
+        term.scroll_display(Scroll::Delta(2));
+        assert_eq!(rows_of(visible_selection(&term)), Some((3, 0, 3, 2)));
+        assert_eq!(term.selection_to_string().as_deref(), Some("L16"));
+    }
+
+    #[test]
+    fn test_selection_moves_up_with_new_output() {
+        let mut term = term_with_history();
+        select(&mut term, (1, 0), (1, 2));
+        feed(&mut term, b"\r\nNEW");
+        assert_eq!(rows_of(visible_selection(&term)), Some((0, 0, 0, 2)));
+        assert_eq!(term.selection_to_string().as_deref(), Some("L16"));
+    }
+
+    #[test]
+    fn test_selection_is_cut_at_the_screen_edge_but_copies_whole() {
+        let mut term = term_with_history();
+        term.scroll_display(Scroll::Delta(3));
+        // L12 to L16, from the second column.
+        select(&mut term, (0, 1), (4, 1));
+        term.scroll_display(Scroll::Bottom);
+
+        assert_eq!(rows_of(visible_selection(&term)), Some((0, 0, 1, 1)));
+        assert_eq!(
+            term.selection_to_string().as_deref(),
+            Some("12\nL13\nL14\nL15\nL1")
+        );
+
+        term.scroll_display(Scroll::Delta(-10));
+        select(&mut term, (0, 0), (0, 1));
+        term.scroll_display(Scroll::Delta(5));
+        assert_eq!(visible_selection(&term), None);
+    }
+
+    #[test]
+    fn test_selection_changes_are_sent_once() {
+        let mut term = term_with_history();
+        let mut sent = SentState::default();
+        let update = build_update(&mut term, &mut sent, false, false).unwrap();
+        assert_eq!(update.selection, None);
+
+        select(&mut term, (1, 0), (1, 2));
+        let update = build_update(&mut term, &mut sent, false, false).unwrap();
+        assert_eq!(rows_of(update.selection), Some((1, 0, 1, 2)));
+
+        term.selection = None;
+        let update = build_update(&mut term, &mut sent, false, false).unwrap();
+        assert_eq!(update.selection, None);
+    }
+
+    #[test]
+    fn test_selection_api_starts_updates_copies_and_clears() {
+        let term = FlutterTerminal::new(24, 80, None).expect("Terminal should create");
+        // A tap selects nothing.
+        term.start_selection(0, 0, false);
+        assert_eq!(term.selection_text(), None);
+
+        term.update_selection(0, 3, true);
+        assert!(term.term.read().selection.is_some());
+        term.scroll(2);
+        assert!(term.term.read().selection.is_some());
+
+        term.clear_selection();
+        assert!(term.term.read().selection.is_none());
+        // Without a selection there is nothing to move.
+        term.update_selection(0, 3, true);
+        assert!(term.term.read().selection.is_none());
+    }
+
+    #[test]
+    fn test_input_clears_selection_and_jumps_to_bottom() {
+        let term = FlutterTerminal::new(5, 20, None).expect("Terminal should create");
+        let inputs: [&dyn Fn(&FlutterTerminal); 3] = [
+            &|t| t.write("x".to_string()),
+            &|t| t.paste("y".to_string()),
+            &|t| t.send_key("\x1b[A", "\x1bOA"),
+        ];
+        for input in inputs {
+            {
+                let mut lock = term.term.write();
+                feed(&mut *lock, "\r\n".repeat(30).as_bytes());
+                lock.scroll_display(Scroll::Delta(5));
+                assert_ne!(lock.grid().display_offset(), 0);
+            }
+            term.start_selection(0, 0, false);
+            term.update_selection(0, 2, true);
+
+            input(&term);
+            let lock = term.term.read();
+            assert_eq!(lock.grid().display_offset(), 0);
+            assert!(lock.selection.is_none());
+        }
+    }
+
+    #[test]
+    fn test_scroll_reports_whether_the_view_moved() {
+        let term = FlutterTerminal::new(5, 20, None).expect("Terminal should create");
+        feed(&mut *term.term.write(), "\r\n".repeat(30).as_bytes());
+        // Let the shell print its prompt, so only scrolling can mark the screen dirty.
+        std::thread::sleep(Duration::from_millis(200));
+
+        term.dirty.store(false, Ordering::SeqCst);
+        assert!(!term.scroll(-1), "Already at the bottom");
+        assert!(!term.dirty.load(Ordering::SeqCst));
+
+        assert!(term.scroll(3));
+        assert!(term.dirty.load(Ordering::SeqCst));
+
+        assert!(term.scroll(1 << 30));
+        term.dirty.store(false, Ordering::SeqCst);
+        assert!(!term.scroll(1), "Already at the top");
+        assert!(!term.dirty.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn test_scroll_keys_keep_selection_and_view() {
+        let term = FlutterTerminal::new(5, 20, None).expect("Terminal should create");
+        {
+            let mut lock = term.term.write();
+            feed(&mut *lock, "\r\n".repeat(30).as_bytes());
+            lock.scroll_display(Scroll::Delta(5));
+        }
+        term.start_selection(0, 0, false);
+        term.update_selection(0, 2, true);
+
+        term.send_scroll_key("\x1b[B", "\x1bOB");
+        let lock = term.term.read();
+        assert_eq!(lock.grid().display_offset(), 5);
+        assert!(lock.selection.is_some());
     }
 
     #[test]

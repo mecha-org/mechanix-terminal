@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:mechanix_terminal/core/utils/constants.dart';
 import 'package:mechanix_terminal/features/data/settings.dart';
@@ -163,92 +165,21 @@ class _TerminalSettingsPageState extends State<TerminalSettingsPage> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
-      builder: (_) {
-        double tempFontSize = _fontSize;
-        String tempFontFamily = _fontFamily;
-
-        return StatefulBuilder(
-          builder: (context, modalSetState) {
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const SizedBox(height: 12),
-                Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: _textMuted,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 8,
-                  ),
-                  child: Text(
-                    'Font Size: ${_fontSize.round()}px',
-                    style: const TextStyle(
-                      color: _textMuted,
-                      fontFamily: 'monospace',
-                      fontSize: 13,
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Slider(
-                    value: tempFontSize,
-                    min: 8,
-                    max: 32,
-                    divisions: 24,
-                    activeColor: _accent,
-                    inactiveColor: _border,
-                    label: '${_fontSize.round()}px',
-                    onChanged: (v) {
-                      modalSetState(() {
-                        tempFontSize = v;
-                      });
-                      setState(() {
-                        _fontSize = v;
-                      });
-                    },
-                  ),
-                ),
-                const Divider(color: _border, height: 1),
-                ...fontFamilies.map(
-                  (f) => ListTile(
-                    title: Text(
-                      f,
-                      style: TextStyle(
-                        color: _textPrimary,
-                        fontFamily: f == 'monospace' ? 'monospace' : null,
-                        fontSize: 14,
-                      ),
-                    ),
-                    trailing: tempFontFamily == f
-                        ? const Icon(Icons.check, color: _accent, size: 18)
-                        : null,
-                    onTap: () {
-                      modalSetState(() {
-                        tempFontFamily = f;
-                      });
-                      setState(() {
-                        _fontFamily = f;
-                      });
-                      Navigator.pop(context);
-                    },
-                    splashColor: Colors.transparent,
-                    hoverColor: Colors.white.withValues(alpha: 0.05),
-                  ),
-                ),
-                const SizedBox(height: 24),
-              ],
-            );
-          },
-        );
-      },
+      builder: (_) => _FontPickerSheet(
+        initialFontSize: _fontSize,
+        initialFontFamily: _fontFamily,
+        onFontSizeChanged: (v) {
+          setState(() {
+            _fontSize = v;
+          });
+        },
+        onFontFamilySelected: (f) {
+          setState(() {
+            _fontFamily = f;
+          });
+          Navigator.pop(context);
+        },
+      ),
     );
   }
 
@@ -377,5 +308,209 @@ class _TerminalSettingsPageState extends State<TerminalSettingsPage> {
 
   Widget _buildDivider() {
     return const Divider(height: 1, thickness: 1, color: Color(0xFF2C2C2C));
+  }
+}
+
+/// Parses `fc-list :spacing=100:charset=0041,0030 family` output into a sorted,
+/// deduplicated list of monospace font family names.
+List<String> parseMonospaceFontFamilies(
+  String output, {
+  String? currentFontFamily,
+}) {
+  final seen = <String>{'monospace'};
+  final systemFonts = <String>[];
+
+  for (final rawLine in output.split('\n')) {
+    final name = rawLine.split(',').first.trim();
+    if (name.isEmpty) continue;
+    final key = name.toLowerCase();
+    if (seen.add(key)) {
+      systemFonts.add(name);
+    }
+  }
+
+  if (systemFonts.isEmpty) {
+    final fallback = <String>['monospace'];
+    for (final name in fontFamilies) {
+      if (seen.add(name.toLowerCase())) {
+        fallback.add(name);
+      }
+    }
+    if (currentFontFamily != null &&
+        currentFontFamily.trim().isNotEmpty &&
+        seen.add(currentFontFamily.trim().toLowerCase())) {
+      fallback.add(currentFontFamily.trim());
+    }
+    return fallback;
+  }
+
+  systemFonts.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  final result = <String>['monospace', ...systemFonts];
+
+  if (currentFontFamily != null &&
+      currentFontFamily.trim().isNotEmpty &&
+      seen.add(currentFontFamily.trim().toLowerCase())) {
+    result.add(currentFontFamily.trim());
+  }
+
+  return result;
+}
+
+Future<List<String>> _loadSystemMonospaceFonts(String currentFontFamily) async {
+  try {
+    final result = await Process.run('fc-list', const [
+      ':spacing=100:charset=0041,0030',
+      'family',
+    ]);
+    if (result.exitCode != 0) {
+      return parseMonospaceFontFamilies(
+        '',
+        currentFontFamily: currentFontFamily,
+      );
+    }
+    return parseMonospaceFontFamilies(
+      result.stdout.toString(),
+      currentFontFamily: currentFontFamily,
+    );
+  } catch (_) {
+    return parseMonospaceFontFamilies('', currentFontFamily: currentFontFamily);
+  }
+}
+
+class _FontPickerSheet extends StatefulWidget {
+  final double initialFontSize;
+  final String initialFontFamily;
+  final ValueChanged<double> onFontSizeChanged;
+  final ValueChanged<String> onFontFamilySelected;
+
+  const _FontPickerSheet({
+    required this.initialFontSize,
+    required this.initialFontFamily,
+    required this.onFontSizeChanged,
+    required this.onFontFamilySelected,
+  });
+
+  @override
+  State<_FontPickerSheet> createState() => _FontPickerSheetState();
+}
+
+class _FontPickerSheetState extends State<_FontPickerSheet> {
+  static const _border = Color(0xFF2C2D32);
+  static const _textPrimary = Color(0xFFCDD6F4);
+  static const _textMuted = Color(0xFF6C7086);
+  static const _accent = Color(0xFFFFAB40);
+
+  late double _tempFontSize;
+  late String _tempFontFamily;
+  late List<String> _families;
+
+  @override
+  void initState() {
+    super.initState();
+    _tempFontSize = widget.initialFontSize;
+    _tempFontFamily = widget.initialFontFamily;
+    _families = parseMonospaceFontFamilies(
+      '',
+      currentFontFamily: widget.initialFontFamily,
+    );
+    _loadFonts();
+  }
+
+  Future<void> _loadFonts() async {
+    final loaded = await _loadSystemMonospaceFonts(_tempFontFamily);
+    if (!mounted) return;
+    setState(() {
+      _families = loaded;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final maxHeight = MediaQuery.sizeOf(context).height * 0.6;
+
+    return SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 12),
+            Container(
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: _textMuted,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+              child: Text(
+                'Font Size: ${_tempFontSize.round()}px',
+                style: const TextStyle(
+                  color: _textMuted,
+                  fontFamily: 'monospace',
+                  fontSize: 13,
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Slider(
+                value: _tempFontSize,
+                min: 8,
+                max: 32,
+                divisions: 24,
+                activeColor: _accent,
+                inactiveColor: _border,
+                label: '${_tempFontSize.round()}px',
+                onChanged: (v) {
+                  setState(() {
+                    _tempFontSize = v;
+                  });
+                  widget.onFontSizeChanged(v);
+                },
+              ),
+            ),
+            const Divider(color: _border, height: 1),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: _families.length,
+                itemBuilder: (context, index) {
+                  final f = _families[index];
+                  return ListTile(
+                    key: ValueKey<String>(f),
+                    title: Text(
+                      f,
+                      style: TextStyle(
+                        color: _textPrimary,
+                        fontFamily: f,
+                        fontFamilyFallback: const ['monospace'],
+                        fontSize: 14,
+                      ),
+                    ),
+                    trailing: _tempFontFamily == f
+                        ? const Icon(Icons.check, color: _accent, size: 18)
+                        : null,
+                    onTap: () {
+                      setState(() {
+                        _tempFontFamily = f;
+                      });
+                      widget.onFontFamilySelected(f);
+                    },
+                    splashColor: Colors.transparent,
+                    hoverColor: Colors.white.withValues(alpha: 0.05),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 16),
+          ],
+        ),
+      ),
+    );
   }
 }

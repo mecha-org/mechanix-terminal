@@ -32,6 +32,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  TerminalSelection dco_decode_box_autoadd_terminal_selection(dynamic raw);
+
+  @protected
   TerminalUpdate dco_decode_box_autoadd_terminal_update(dynamic raw);
 
   @protected
@@ -53,10 +56,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  TerminalSelection? dco_decode_opt_box_autoadd_terminal_selection(dynamic raw);
+
+  @protected
   TerminalUpdate? dco_decode_opt_box_autoadd_terminal_update(dynamic raw);
 
   @protected
   TerminalRow dco_decode_terminal_row(dynamic raw);
+
+  @protected
+  TerminalSelection dco_decode_terminal_selection(dynamic raw);
 
   @protected
   TerminalUpdate dco_decode_terminal_update(dynamic raw);
@@ -88,6 +97,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  TerminalSelection sse_decode_box_autoadd_terminal_selection(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   TerminalUpdate sse_decode_box_autoadd_terminal_update(
     SseDeserializer deserializer,
   );
@@ -111,12 +125,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
+  TerminalSelection? sse_decode_opt_box_autoadd_terminal_selection(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   TerminalUpdate? sse_decode_opt_box_autoadd_terminal_update(
     SseDeserializer deserializer,
   );
 
   @protected
   TerminalRow sse_decode_terminal_row(SseDeserializer deserializer);
+
+  @protected
+  TerminalSelection sse_decode_terminal_selection(SseDeserializer deserializer);
 
   @protected
   TerminalUpdate sse_decode_terminal_update(SseDeserializer deserializer);
@@ -150,6 +172,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_terminal_selection(
+    TerminalSelection self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_terminal_update(
@@ -188,6 +216,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_terminal_selection(
+    TerminalSelection? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_terminal_update(
     TerminalUpdate? self,
     SseSerializer serializer,
@@ -195,6 +229,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_terminal_row(TerminalRow self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_terminal_selection(
+    TerminalSelection self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_terminal_update(
